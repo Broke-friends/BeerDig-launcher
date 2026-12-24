@@ -364,9 +364,11 @@ class Check {
             try{WaitFor(()=>{owner.Poll();return look(owner).Step==Step.Stuck;},"owner sees a connection without data",25);}finally{Freeze(editor,false);}
             owner.Retry(look(owner));both(()=>!look(owner).Broken&&!look(editor).Broken,"the button on the owner's side",40);
             both(()=>ready==editor.Id,"the whole build is here",60);CheckThat(look(owner).Step==Step.Checking,"owner checks it");
-            string here=Path.Combine(owner.Destination,editor.Grant,"BigDig_Data","big.resS");
+            string here=Path.Combine(owner.Destination,editor.Grant,"UnityPlayer.dll");
             Action spoil=()=>{using(var f=new FileStream(here,FileMode.Open,FileAccess.ReadWrite)){f.Position=1000;f.WriteByte(7);f.WriteByte(8);f.WriteByte(9);}};
             Func<string> accept=()=>{try{owner.AcceptUpload(editor.Id);return "";}catch(IOException e){return e.Message;}};
+            File.Delete(here);CheckThat(owner.Poll()==null,"a build without a file is not checked");
+            both(()=>ready==editor.Id&&File.Exists(here),"the missing file is received again",60);
             spoil();CheckThat(accept().Contains("скачиваем его заново"),"a damaged file is found");
             both(()=>ready==editor.Id,"and received again without questions",60);
             spoil();string why=accept();CheckThat(why.EndsWith("повреждён"),"the second time the build is refused: "+why);

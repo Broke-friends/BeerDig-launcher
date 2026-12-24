@@ -270,6 +270,11 @@ sealed partial class Station {
     static long Number(Dictionary<string,object> d,string name)=>Convert.ToInt64(d[name]);
     static long Weight(XElement draft)=>draft.Elements("file").Sum(f=>(long)f.Attribute("bytes"));
     static string Title(XElement draft)=>Clip((string)draft.Attribute("branch")??MainName,40)+" "+Clip(Version(draft),48);
+    // For a moment after a file has disappeared the engine still believes that it is there.
+    static bool Here(XElement draft,string dir)=>draft.Elements("file").All(f=>{
+        try{return File.Exists(Safe(dir,(string)f.Attribute("name")));}catch(IOException){return true;} // a bad name is refused later
+    });
+    DateTime mend;
     // The owner's side. True means that the whole build is here and has to be checked.
     bool Receive(string id,bool online,List<Delivery> list){
         string folder="bd-push-"+grants[id];
@@ -282,7 +287,9 @@ sealed partial class Station {
         d.Done=Math.Max(0,Math.Min(d.Total,Number(stat,"globalBytes")-Number(stat,"needBytes")));
         Watch(id,Number(stat,"globalBytes")+"/"+Number(stat,"needBytes"),online,out double silent,out double away);if(fresh)Keep(request,d);
         list.Add(d);
-        if(whole&&fresh){
+        bool here=!whole||!fresh||Here(draft,Upload(grants[id]));
+        if(!here&&online&&DateTime.UtcNow>mend){mend=DateTime.UtcNow.AddSeconds(10);Repair(folder);}
+        if(whole&&fresh&&here){
             if(!refusals.TryGetValue(id,out var no)||no[0]!=request){d.Step=Step.Checking;return true;}
             d.Step=Step.Refused;d.Reason=no[2];
         }else if(!online){if(away>Grace)d.Step=Step.Lost;}
@@ -397,7 +404,7 @@ sealed partial class Station {
             throw;
         }finally{
             held.Remove(dir);Sync();
-            if(bad!=null)Repair("bd-push-"+grants[id]);
+            if(bad!=null){Repair("bd-push-"+grants[id]);mend=DateTime.UtcNow.AddSeconds(5);}
         }
     }
     long NextRevision(Branch b)=>Math.Max(DateTime.UtcNow.Ticks,Revision(Build(b,b.Cache))+1);

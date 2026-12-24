@@ -79,12 +79,23 @@ try {
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together.
-    $jobs=foreach($part in 'live','branches','window','progress','upload','update','ghost','ghost-old'){
-        Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
+    $parts='live','branches','window','progress','upload','update','ghost','ghost-old'
+    function Start-Part($part){
+        $job=Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
+        $null=$job.Handle
+        $job
     }
-    foreach($job in $jobs){$null=$job.Handle}
+    $jobs=@($parts | ForEach-Object {Start-Part $_})
     $jobs | Wait-Process
-    foreach($part in 'live','branches','window','progress','upload','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
+    for($i=0;$i -lt $parts.Count;$i++){
+        "--- $($parts[$i])";Get-Content "$work/$($parts[$i]).txt" -Encoding UTF8
+        # On one busy computer an answer may arrive before the engine has added its own folder. The engine then reconnects.
+        # Only this failure gets a second try, alone and without the load of the other parts.
+        if($jobs[$i].ExitCode -and (Select-String "$work/$($parts[$i]).txt" -Pattern 'Exception: no connection was lost' -SimpleMatch -Quiet)){
+            $jobs[$i]=Start-Part $parts[$i];$jobs[$i] | Wait-Process
+            "--- $($parts[$i]), second try";Get-Content "$work/$($parts[$i]).txt" -Encoding UTF8
+        }
+    }
     if($jobs | Where-Object ExitCode -ne 0){throw 'Network test failed'}
     # The program started by the update test opens its pages after the test has ended.
     $player="$work/$(Get-Content "$work/update.txt" -TotalCount 1)/player"
