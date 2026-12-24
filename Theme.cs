@@ -79,14 +79,18 @@ static class Art {
 }
 sealed class ActionKey:Button {
     public bool Primary,Chrome;
+    public Bitmap Header;
     bool hover,held;
-    public ActionKey(){SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;UseMnemonic=false;}
+    public ActionKey(){SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Opaque,true);BackColor=Art.Card;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;UseMnemonic=false;}
     protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
     protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=held=false;Invalidate();}
     protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);held=true;Invalidate();}
     protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);held=false;Invalidate();}
     protected override void OnPaint(PaintEventArgs e){
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+        // Paint the actual surface before blending the rounded perimeter, even on partial repaints.
+        if(Header!=null)g.DrawImageUnscaled(Header,-Left,-Top);
+        else using(var surface=new SolidBrush(Art.Card))g.FillRectangle(surface,ClientRectangle);
         Color bg=Primary?Art.Amber:Chrome?Art.Well:Art.C(0x303942);
         if(Enabled&&hover)bg=Text=="×"?Art.C(0xc55146):ControlPaint.Light(bg,.18f);
         if(held||!Enabled)bg=ControlPaint.Dark(bg,.12f);

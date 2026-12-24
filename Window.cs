@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -133,7 +133,7 @@ class Window:Form {
         Controls.Add(field);controls.Add(field.Edit);return field.Edit;
     }
     Button Btn(string name,int x,int y,int w,int h,bool primary,Action act,bool chrome=false){
-        var b=new ActionKey{Text=name,Left=x,Top=y,Width=w,Height=h,Primary=primary,Chrome=chrome,Font=new Font("Segoe UI",chrome?19:primary?16:14,FontStyle.Bold,GraphicsUnit.Pixel)};
+        var b=new ActionKey{Text=name,Left=x,Top=y,Width=w,Height=h,Primary=primary,Chrome=chrome,Header=chrome?banner:null,Font=new Font("Segoe UI",chrome?19:primary?16:14,FontStyle.Bold,GraphicsUnit.Pixel)};
         b.Click+=(o,e)=>{try{act();}catch(Exception ex){state.Text=ex.Message;}};
         Controls.Add(b);if(!chrome)controls.Add(b);return b;
     }
@@ -229,7 +229,16 @@ class Window:Form {
                         ((Field)window.notes.Parent).TestScroll();
                         ((Field)window.peers.Parent).TestScroll();
                         using(var image=new Bitmap(window.Width,window.Height)){
-                            window.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(dir,"preview.png"));
+                            window.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));
+                            foreach(var button in window.Controls.OfType<ActionKey>()){
+                                foreach(int x in new[]{button.Left,button.Right-1})
+                                foreach(int y in new[]{button.Top,button.Bottom-1}){
+                                    Color expected=button.Chrome?window.banner.GetPixel(x,y):Art.Card;
+                                    if(image.GetPixel(x,y).ToArgb()!=expected.ToArgb())
+                                        throw new Exception("Incorrect button background: "+button.Text);
+                                }
+                            }
+                            image.Save(Path.Combine(dir,"preview.png"));
                         }
                     }else Application.Run(window);
                 }
