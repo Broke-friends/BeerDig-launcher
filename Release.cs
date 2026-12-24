@@ -15,14 +15,14 @@ using System.Xml.Linq;
 
 namespace BigDig {
 sealed partial class Station : IDisposable {
-    public const string AppVersion="0.3.2";
+    public const string AppVersion="0.4.0";
     public readonly bool Host;
-    public readonly string Root, Engine, Cache, Game;
+    public readonly string Root, Engine;
     public string Id, Pin, Publisher;
     public Action<string> Report = delegate {};
     public readonly Dictionary<string,string> Peers = new Dictionary<string,string>();
     public string Invite { get {return Id+"."+Pin;} }
-    const string Manifest = "release.xml";
+    public const string Manifest = "release.xml";
     string PathIn(string file){return Path.Combine(Root,file);}
     static string Hash(byte[] bytes) {using(var sha=SHA256.Create())return Hex(sha.ComputeHash(bytes));}
     static string Hex(byte[] b){return BitConverter.ToString(b).Replace("-","");}
@@ -33,15 +33,17 @@ sealed partial class Station : IDisposable {
     }
     static string Fingerprint(string key){return Hash(Encoding.UTF8.GetBytes(key));}
     static void Write(string file, string value){
-        File.WriteAllText(file+".tmp",value);
-        if(File.Exists(file)) File.Replace(file+".tmp",file,null); else File.Move(file+".tmp",file);
+        for(int attempt=0;;attempt++)
+            try{
+                File.WriteAllText(file+".tmp",value);
+                if(File.Exists(file)) File.Replace(file+".tmp",file,null); else File.Move(file+".tmp",file);
+                return;
+            }catch(Exception e) when(attempt<40&&(e is IOException||e is UnauthorizedAccessException)){Thread.Sleep(50);} // the engine or an antivirus is reading it
     }
     public Station(string root,bool host,string engine) {
         Root=Path.GetFullPath(root);Host=host;Engine=engine;
-        Cache=PathIn("Transfer"); Game=PathIn("Game");
         Directory.CreateDirectory(Root);
-        Recover(Cache);Recover(Game);
-        Directory.CreateDirectory(Path.Combine(Cache,".stfolder"));
+        Master=Current=new Branch(Root,"",MainName);Branches=new[]{Master};
         if(host){
             string key=PathIn("private.xml");
             using(var rsa=Rsa()){
@@ -101,17 +103,21 @@ sealed partial class Station : IDisposable {
         foreach(var f in new[]{"BigDig.exe","UnityPlayer.dll",@"BigDig_Data\globalgamemanagers"})
             if(!File.Exists(Path.Combine(dir,f)))throw new IOException("Нужна папка готовой игры. Отсутствует "+f);
     }
-    public void Publish(string source,string version,string notes){
+    public void Publish(string source,string version,string notes,string branch=MainName){
         if(!CanPublish)throw new InvalidOperationException("Нет права публикации");
         source=Path.GetFullPath(source).TrimEnd('\\')+"\\";
         if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Выбери отдельную папку билда");
         RequireGame(source);
         if(string.IsNullOrWhiteSpace(version)||version.Length>48)throw new IOException("Укажи версию до 48 знаков");
+        branch=BranchName(branch);
+        if(branch!=MainName&&!Host&&!Branching)throw new IOException("У администратора старый лаунчер, он умеет раздавать только "+MainName);
         var files=Walk(source).ToArray();
-        string target=Host?Cache:Upload(Grant);
+        RequireSpace(files.Sum(f=>new FileInfo(f).Length));
+        var place=Host?FindOrCreate(branch):null;
+        string target=Host?place.Cache:Upload(Grant);
         string next=target+".next";
         Clean(next);Directory.CreateDirectory(Path.Combine(next,".stfolder"));
-        var doc=new XElement("release",new XAttribute("version",version),new XAttribute("revision",Host?NextRevision():DateTime.UtcNow.Ticks),new XElement("notes",notes));
+        var doc=new XElement("release",new XAttribute("version",version),new XAttribute("revision",Host?NextRevision(place):DateTime.UtcNow.Ticks),new XElement("notes",notes));
         int i=0;
         foreach(string file in files){
             string rel=file.Substring(source.Length);
@@ -123,13 +129,11 @@ sealed partial class Station : IDisposable {
             File.SetAttributes(dest,FileAttributes.Normal);
             doc.Add(new XElement("file",new XAttribute("name",rel),new XAttribute("bytes",new FileInfo(dest).Length),new XAttribute("hash",Digest(dest))));
         }
-        if(Host)Sign(doc).Save(Path.Combine(next,Manifest));
-        else{
-            doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
-            doc.Save(Path.Combine(next,UploadManifest));
-        }
+        if(Host){Release(place,doc);return;}
+        doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
+        if(branch!=MainName)doc.Add(new XAttribute("branch",branch));
+        doc.Save(Path.Combine(next,UploadManifest));
         Replace(target);
-        if(Host)WriteProfiles();
     }
     XElement Sign(XElement doc){
         using(var rsa=Rsa()){
@@ -153,34 +157,39 @@ sealed partial class Station : IDisposable {
             if(!rsa.VerifyData(data,"SHA256",Convert.FromBase64String((string)signed.Element("signature"))))throw new IOException("Подпись сборки неверна");
         }
         var doc=XElement.Parse(Encoding.UTF8.GetString(data));
-        if((dir==Cache||dir==Game)&&doc.Name!="release")throw new IOException("Неверный тип пакета");
         return doc;
     }
-    public void Apply(){
-        // The received files must not change while they are being copied.
-        if(!Host)SetDownload(false);
-        if(Process.GetProcessesByName("BigDig").Any(IsInstalledGame))throw new IOException("Закрой BigDig перед установкой");
-        XElement doc=Read(Cache),previous=Read(Game);
+    public void Apply()=>Apply(Current);
+    public void Apply(Branch b){
+        // The received files must not change while they are being checked.
+        if(!Host)SetDownload(b,false);
+        RequireClosedGame(b);
+        XElement doc=Build(b,b.Cache),previous=Build(b,b.Game);
         if(doc==null)throw new IOException("Сборка ещё не получена");
         if(previous!=null&&(long)previous.Attribute("revision")>(long)doc.Attribute("revision"))throw new IOException("Получена устаревшая версия");
-        string next=Game+".next";Clean(next);Directory.CreateDirectory(next);
+        string next=b.Game+".next";Clean(next);Directory.CreateDirectory(next);
         int i=0;var files=doc.Elements("file").ToArray();
         foreach(var f in files){
             var rel=(string)f.Attribute("name");
             var dest=Safe(next,rel);
-            var input=Safe(Cache,rel);
+            var input=Safe(b.Cache,rel);
             Report("Проверка   "+(++i)+" / "+files.Length+"   "+Path.GetFileName(dest));
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
-            File.Copy(input,dest);
-            if(Digest(dest)!=(string)f.Attribute("hash"))throw new IOException("Ошибка проверки "+rel+". Дождись синхронизации.");
+            if(File.Exists(input))Link(input,dest);
+            if(File.Exists(dest)&&Digest(dest)==(string)f.Attribute("hash"))continue;
+            Clean(next);
+            if(Host)throw new IOException("Файл "+rel+" повреждён. Опубликуй сборку ещё раз.");
+            // Remove only the bad file. The engine notices that and receives it again.
+            File.Delete(input);SetDownload(b,true);Repair(b);
+            throw new IOException("Файл "+rel+" повреждён, скачиваем его заново");
         }
         RequireGame(next);
-        File.Copy(Path.Combine(Cache,Manifest),Path.Combine(next,Manifest));
-        Swap(Game);
+        File.Copy(Path.Combine(b.Cache,Manifest),Path.Combine(next,Manifest));
+        Swap(b.Game);b.Installed=doc;
         Inspect();Survey(null);
     }
-    bool IsInstalledGame(Process process){
-        try{return process.MainModule.FileName.StartsWith(Game+"\\",StringComparison.OrdinalIgnoreCase);}
+    static bool IsInstalledGame(Process process,Branch b){
+        try{return process.MainModule.FileName.StartsWith(b.Game+"\\",StringComparison.OrdinalIgnoreCase);}
         catch(Exception e) when(e is System.ComponentModel.Win32Exception||e is InvalidOperationException){return true;}
     }
 }

@@ -1,4 +1,4 @@
-﻿param([string]$SdkRoot, [string]$Archive, [string]$Team, [switch]$NetworkTest)
+﻿param([string]$SdkRoot, [string]$Archive, [string]$Team, [string]$Version, [switch]$NetworkTest)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 if(!$SdkRoot){
@@ -37,9 +37,17 @@ try {
     $writer.Write([int]22)
     $writer.Write($buffer.ToArray())
 } finally {$writer.Dispose();$buffer.Dispose();$graphics.Dispose();$bmp.Dispose();$logo.Dispose()}
+# The release workflow chooses the number itself, the source file stays unchanged.
+$release='Release.cs'
+if($Version){
+    if($Version -notmatch '^\d+\.\d+\.\d+$'){throw 'Use -Version 1.2.3'}
+    $release="$work/Release.cs"
+    $text=[IO.File]::ReadAllText("$PSScriptRoot/Release.cs")
+    [IO.File]::WriteAllText($release,[regex]::Replace($text,'AppVersion="[^"]*"',"AppVersion=`"$Version`""),[Text.UTF8Encoding]::new($true))
+}
 function New-BigDigBinary($name,$kind,$entry,$main){
     $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs Release.cs Network.cs Theme.cs Team.cs Update.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs $release Network.cs Theme.cs Team.cs Update.cs Branches.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
 $folder='BigDigLauncher'
@@ -63,18 +71,18 @@ if($Team){Copy-Item $Team "$path/team.txt" -Force;$items+="$folder/team.txt"}
 Push-Location $work
 try {
     Remove-Item "$folder.zip" -ErrorAction SilentlyContinue
-    tar.exe -acf "$folder.zip" @items
+    & "$env:SystemRoot/System32/tar.exe" -acf "$folder.zip" @items
     if($LASTEXITCODE){throw 'Packaging failed'}
 } finally {Pop-Location}
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together.
-    $jobs=foreach($part in 'live','window','progress','update','ghost','ghost-old'){
+    $jobs=foreach($part in 'live','branches','window','progress','update','ghost','ghost-old'){
         Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
     }
     foreach($job in $jobs){$null=$job.Handle}
     $jobs | Wait-Process
-    foreach($part in 'live','window','progress','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
+    foreach($part in 'live','branches','window','progress','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
     if($jobs | Where-Object ExitCode -ne 0){throw 'Network test failed'}
     # The program started by the update test opens its pages after the test has ended.
     $player="$work/$(Get-Content "$work/update.txt" -TotalCount 1)/player"

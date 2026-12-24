@@ -9,7 +9,7 @@ using System.Windows.Forms;
 using System.IO.Compression;
 using System.Collections.Generic;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|window|progress|update|ghost|ghost-old|relay|relay-old|github
+// Test.exe <syncthing.exe> live|branches|window|progress|update|ghost|ghost-old|relay|relay-old|github
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -34,6 +34,7 @@ class Check {
         Directory.CreateDirectory(dir);Directory.SetCurrentDirectory(dir);Console.WriteLine(dir);
         try{
             if(mode=="live")Live(engine);
+            else if(mode=="branches")Lines(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="progress")Slow(engine);
             else if(mode=="update")Renew(engine);
@@ -84,9 +85,14 @@ class Check {
                 CheckThat(zip.Entries.Count==7&&text.ReadToEnd()==owner.Invite&&!zip.Entries.Any(e=>e.FullName.Contains("Storage")),"player archive");
             CheckThat(owner.Drops==0&&tester.Drops==0&&editor.Drops==0&&owner.Heals+tester.Heals+editor.Heals==0,"no connection was lost during installs, updates and team changes");
             tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"third build");tester.SetDownload(false);
-            File.WriteAllText(@"b\Transfer\BigDig.exe","corrupt");
-            try{tester.Apply();throw new Exception("accepted tamper");}catch(IOException){}
-            CheckThat(File.ReadAllText(@"b\Game\BigDig.exe")=="dummy"&&Station.Version(tester.Read(tester.Game))=="2","tamper rejection");
+            // One wrong byte with the same size and time. The engine cannot notice that by itself.
+            string hurt=@"b\Transfer\UnityPlayer.dll";var when=File.GetLastWriteTimeUtc(hurt);
+            using(var file=File.OpenWrite(hurt)){file.Position=777;file.WriteByte((byte)~bytes[777]);}
+            File.SetLastWriteTimeUtc(hurt,when);
+            try{tester.Apply();throw new Exception("accepted a damaged file");}catch(IOException e){Console.WriteLine("OK refused: "+e.Message);}
+            CheckThat(Station.Version(tester.Read(tester.Game))=="2"&&File.Exists(@"b\Game\BigDig.exe"),"the installed game is untouched");
+            WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"the damaged file is received again");tester.Apply();
+            CheckThat(bytes.SequenceEqual(File.ReadAllBytes(@"b\Game\UnityPlayer.dll"))&&Station.Version(tester.Read(tester.Game))=="3","repaired build is installed");
             File.WriteAllText(@"b\State\state.xml","<state app='x' version='"+new string('9',9000)+"' revision='1' loading='false'/>");
             Thread.Sleep(4000);owner.Poll();CheckThat(Row(owner,"Guest").Version.Length<=48,"oversized report is ignored");
             owner.Member(editor.Id,"Guest 2",false);
@@ -100,6 +106,76 @@ class Check {
                 CheckThat(check.Id==owner.Id&&check.Peers.Count==1&&!check.IsEditor(editor.Id),"owner ID and saved roles after restart");
             using(var check=new Station("c",false,engine))
                 CheckThat(check.Id==editor.Id&&check.Name=="Guest 2"&&!check.CanPublish,"tester ID and role after restart");
+        }
+    }
+    static int Links(string file){
+        using(var p=Process.Start(new ProcessStartInfo("fsutil.exe","hardlink list \""+Path.GetFullPath(file)+"\""){UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true}))
+            return p.StandardOutput.ReadToEnd().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries).Length;
+    }
+    // Feature branches next to the main one.
+    static void Lines(string engine){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34391})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34392})
+        using(var editor=new Station("c",false,engine){Local=true,Port=34393}){
+            var main=new byte[48*1024*1024];new Random(9).NextBytes(main);Game("src",main);
+            var rope=(byte[])main.Clone();rope[20000000]++;Game("rope",rope);
+            Meet(owner,tester,"Guest");Meet(owner,editor,"Builder");
+            owner.Member(tester.Id,"Guest",false);owner.Member(editor.Id,"Builder",true);
+            owner.Publish("src","1","");owner.Start();tester.Start();editor.Start();
+            Action<Func<bool>,string> all=(done,name)=>WaitFor(()=>{owner.Poll();tester.Poll();editor.Poll();return done();},name);
+            Action<Branch> get=b=>{tester.SetDownload(b,true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply"&&tester.Ready==b;},"downloaded "+b.Name);};
+            Func<string,byte[]> data=dir=>File.ReadAllBytes(dir+@"\UnityPlayer.dll");
+            all(()=>Station.Version(tester.Offer)=="1"&&editor.CanPublish,"main branch is offered");
+            owner.Drops=tester.Drops=editor.Drops=0;
+            CheckThat(tester.Branches.Length==1&&tester.Branching,"one branch at first");
+            get(tester.Master);tester.Apply(tester.Ready);
+            CheckThat(Links(@"b\Game\UnityPlayer.dll")==2,"the game and the received files take the disk once");
+
+            foreach(string bad in new[]{"../up","a\\b","<x>",new string('a',41)})try{owner.Publish("rope","1",bad,bad);throw new Exception("accepted "+bad);}catch(IOException){}
+            CheckThat(Station.BranchName(" Main ")=="master"&&Station.BranchName("")=="master","names of the main branch");
+            owner.Publish("rope","r1","rope","rope-test");
+            all(()=>tester.Find("rope-test")?.Offer!=null&&editor.Branches.Length==2,"new branch is offered");
+            var b1=tester.Find("rope-test");
+            CheckThat(tester.Current.Main&&Station.Version(tester.Offer)=="1"&&!b1.Stored&&!Directory.Exists(b1.Home),"nothing changes until the player chooses");
+            tester.Select(b1);long before=tester.Received();get(b1);long cost=tester.Received()-before;
+            CheckThat(cost<12*1048576,"only the difference is received: "+(cost/1048576d).ToString("0.0")+" of 48 MB");
+            tester.Apply(b1);
+            CheckThat(rope.SequenceEqual(data(b1.Game))&&main.SequenceEqual(data(@"b\Game")),"both branches are installed");
+            all(()=>{var p=Row(owner,"Guest");return p.Key==b1.Key&&p.Version=="r1"&&Row(editor,"Guest").Key==b1.Key;},"owner and publisher see the chosen branch");
+            before=tester.Received();tester.Select(tester.Master);
+            CheckThat(tester.Current.Playable&&!tester.Current.Outdated,"switching back is immediate");
+            all(()=>Row(owner,"Guest").Key==""&&Row(owner,"Guest").Version=="1","owner sees the main branch again");
+            CheckThat(tester.Received()-before<1048576,"switching downloads nothing");
+
+            var main2=(byte[])main.Clone();main2[30000000]++;Game("src",main2);owner.Publish("src","2","");
+            all(()=>tester.Master.Outdated&&!b1.Outdated,"an update of one branch does not touch the other");
+            tester.Select(b1);tester.SetDownload(tester.Master,true);
+            WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"the main branch is updated in the background");
+            CheckThat(main.SequenceEqual(data(@"b\Game")),"the installed game does not change while an update is received");
+            tester.Apply(tester.Ready);CheckThat(main2.SequenceEqual(data(@"b\Game"))&&rope.SequenceEqual(data(b1.Game))&&tester.Current==b1,"main branch updated, chosen branch kept");
+
+            editor.Publish("rope","t1","town","new-map");
+            WaitFor(()=>{editor.Poll();return owner.Poll()==editor.Id;},"upload for a new branch");owner.AcceptUpload(editor.Id);
+            all(()=>tester.Branches.Length==3&&editor.Pending==null&&Station.Version(tester.Find("new-map").Offer)=="t1","publisher opened a branch");
+            CheckThat(Station.Version(owner.Master.Offer)=="2","main branch is not replaced by the upload");
+            var b2=tester.Find("new-map");get(b2);tester.Apply(b2);
+            tester.Remove(b2);CheckThat(!Directory.Exists(b2.Home)&&!b2.Stored&&tester.Branches.Length==3,"player freed the disk");
+            get(b2);tester.SetDownload(b2,false);CheckThat(b2.Cached&&!b2.Playable,"downloaded again, but not installed");
+            CheckThat(rope.SequenceEqual(data(b1.Game))&&main2.SequenceEqual(data(@"b\Game")),"the other branches are intact");
+
+            string home=owner.Find("new-map").Home;owner.CloseBranch(owner.Find("new-map"));owner.CloseBranch(owner.Find("rope-test"));
+            CheckThat(!Directory.Exists(home)&&owner.Branches.Length==1,"owner closed the branches");
+            all(()=>tester.Branches.Length==2&&b1.Closed&&!Directory.Exists(b2.Home),"a branch that was not installed disappears");
+            CheckThat(tester.Current==b1&&b1.Playable&&!b1.Cached&&rope.SequenceEqual(data(b1.Game)),"the installed game of a closed branch still works");
+            CheckThat(owner.Drops+tester.Drops+editor.Drops+owner.Heals+tester.Heals+editor.Heals==0,"no connection was lost");
+            owner.Publish("rope","r2","","rope-test");all(()=>tester.Branches.Length==3,"the same name can be used again");
+            var b3=tester.Branches.Single(b=>b.Name=="rope-test"&&!b.Closed);get(b3);tester.Apply(b3);tester.Select(b3);
+            tester.Stop();owner.Stop();
+            using(var again=new Station("b",false,engine))CheckThat(again.Current.Key==b3.Key&&again.Current.Playable&&!again.Current.Closed&&again.Branches.Length==3&&again.Branches.Count(b=>b.Closed)==1,"choice and branches after a restart");
+            using(var again=new Station("a",true,engine))CheckThat(again.Branches.Length==2&&Station.Version(again.Find("rope-test").Offer)=="r2","owner keeps the branches after a restart");
+            File.Copy(b3.Cache+@"\release.xml",@"b\Transfer\release.xml",true);
+            try{tester.Apply(tester.Master);throw new Exception("accepted a build of another branch");}catch(IOException e){Console.WriteLine("OK refused: "+e.Message);}
+            tester.Remove(b1);CheckThat(tester.Branches.Length==2&&!Directory.Exists(b1.Home),"a closed branch leaves the list with its files");
         }
     }
     // Real windows of the owner and of a player, operated through their buttons.
@@ -133,8 +209,20 @@ class Check {
             bytes[5]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
             press(guest,"Публикация");fields(guest)[0].Text=Path.GetFullPath("src");fields(guest)[1].Text="1.1";press(guest,"Опубликовать");
             press(guest,"Игра");press(guest,"Обновить");until(()=>find(guest,"Играть")!=null&&Station.Version(player.Read(player.Game))=="1.1","publisher installed his own update");
+            CheckThat(find(guest,"Ветка:  master   ▾")==null,"no branch button while there is one branch");
+            bytes[6]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
+            press(boss,"Публикация");fields(boss)[1].Text="r1";fields(boss)[3].Text="rope-test";press(boss,"Опубликовать");
+            press(guest,"Ветка:  master   ▾");press(guest,"Выбрать");press(guest,"Установить");until(()=>find(guest,"Играть")!=null,"player installed the branch");guest.Snapshot("branch-play.png");
+            press(guest,"Ветка:  rope-test   ▾");guest.Snapshot("branches.png");press(guest,"Выбрать");
+            until(()=>find(guest,"Ветка:  master   ▾")!=null&&find(guest,"Играть")!=null,"player switched back");
+            press(boss,"Команда");until(()=>{var p=Row(owner,"Guest");return p.Key==""&&p.Version=="1.1";},"list shows the main branch again");
+            press(guest,"Ветка:  master   ▾");press(guest,"Удалить");until(()=>!player.Master.Stored&&find(guest,"Удалить")!=null,"player removed one build");
+            press(boss,"Игра");press(boss,"Ветка:  master   ▾");press(boss,"Закрыть");
+            until(()=>player.Branches.Last().Closed&&player.Branches.Last().Playable,"owner closed the branch");guest.Snapshot("closed.png");
+            press(guest,"Удалить");until(()=>player.Branches.Length==1&&player.Current.Main,"player removed the closed branch");
+            press(guest,"Назад");until(()=>find(guest,"Установить")!=null,"only the main branch is left");
             CheckThat(owner.Drops==0&&owner.Heals+player.Heals==0,"windows kept the connection");
-            CheckThat(string.Join(",",asked)=="Опубликовать сборку?,Дать права паблишера?,Опубликовать сборку?","dialogs: "+string.Join(",",asked));
+            CheckThat(string.Join(",",asked)=="Опубликовать сборку?,Дать права паблишера?,Опубликовать сборку?,Опубликовать сборку?,Удалить с компьютера?,Закрыть ветку?,Удалить с компьютера?","dialogs: "+string.Join(",",asked));
             foreach(var w in new[]{guest,boss}){w.Close();until(()=>!w.Visible,"window closed");}
             CheckThat(!owner.Running&&!player.Running,"network stopped with the windows");
         }
@@ -210,7 +298,7 @@ class Check {
             Meet(owner,tester,"Guest");owner.Member(tester.Id,"Guest",false);owner.Publish("src","1","");owner.Start();tester.Start();
             WaitFor(()=>{owner.Poll();tester.Poll();return tester.Linked&&Station.Version(tester.Offer)=="1";},"build is offered");
             owner.Drops=tester.Drops=0;tester.SetDownload(true);
-            Func<double> gap=()=>{owner.Poll();if(tester.Poll()=="apply")throw new Exception("downloaded too early");double own=tester.Progress,seen=Row(owner,"Guest").Percent;Console.WriteLine("   player "+own.ToString("0")+"%, owner sees "+seen.ToString("0")+"%");return own>30?Math.Abs(own-seen):100;};
+            Func<double> gap=()=>{owner.Poll();if(tester.Poll()=="apply")throw new Exception("downloaded too early");double own=tester.Current.Progress,seen=Row(owner,"Guest").Percent;Console.WriteLine("   player "+own.ToString("0")+"%, owner sees "+seen.ToString("0")+"%");return own>30?Math.Abs(own-seen):100;};
             WaitFor(()=>{Thread.Sleep(1500);return gap()<18;},"owner sees the progress inside a large file",30);
             CheckThat(owner.Drops+tester.Drops+owner.Heals+tester.Heals==0,"no connection was lost");
             WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"downloaded",60);

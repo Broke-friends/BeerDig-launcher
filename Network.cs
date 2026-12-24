@@ -67,8 +67,9 @@ sealed partial class Station {
             if(!p.WaitForExit(15000)||p.ExitCode!=0)throw new IOException("Не удалось прочитать ID устройства.");
             Id=RequireId(id);
         }
+        XElement[] saved={};
         if(File.Exists(PathIn("settings.xml"))){
-            var x=XElement.Load(PathIn("settings.xml"));
+            var x=XElement.Load(PathIn("settings.xml"));saved=x.Elements("branch").ToArray();
             if(!Host){Pin=(string)x.Attribute("pin");Publisher=(string)x.Attribute("host");}
             Limit=(int)x.Attribute("limit");listen=(int?)x.Attribute("port")??0;
             foreach(var p in x.Elements("peer")){
@@ -81,8 +82,7 @@ sealed partial class Station {
                 }
             }
         }
-        Download=!Host&&File.Exists(PathIn("downloading"));
-        LoadBadge();Inspect();Survey(null);
+        LoadBranches(saved);LoadBadge();Sweep();Inspect();Survey(null);
     }
     // The wanted state. The startup file and the live settings are both written from this list.
     List<Share> Shares(){
@@ -91,7 +91,7 @@ sealed partial class Station {
             Directory.CreateDirectory(Path.Combine(path,".stfolder"));
             list.Add(new Share{Id=id,Label=label,Path=path,Send=send,Rescan=rescan,Delay=delay,Paused=paused||held.Contains(path),Peers=peers});
         }
-        Add(Folder,"BigDig",Cache,Host,300,2,!Host&&!Download,Peers.Keys.ToArray());
+        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&!b.Download,Peers.Keys.ToArray());
         foreach(string peer in Peers.Keys){
             string id=Host?peer:Id;
             Add(BadgeId(id),BadgeId(id),Badge(id),Host,60,1,false,peer);
@@ -160,11 +160,11 @@ sealed partial class Station {
         if(leash==null)leash=new Leash();
         leash.Hold(proc);
         for(int i=0;i<100&&Running;i++){
-            try{Request("system/ping");Events();return;}catch(WebException){Thread.Sleep(120);}
+            try{Request("system/ping",timeout:1500);Events();return;}catch(WebException){Thread.Sleep(120);}
         }
         Stop();throw new IOException("Не запустилась сеть. Проверь transport.log и ID участников.");
     }
-    string Request(string endpoint,string body=null,string method="POST",int timeout=1500){
+    string Request(string endpoint,string body=null,string method="POST",int timeout=10000){
         var req=(HttpWebRequest)WebRequest.Create(api+endpoint);req.Proxy=null;
         req.Timeout=timeout;req.ReadWriteTimeout=timeout+500;req.Headers["X-API-Key"]=token;req.ServicePoint.Expect100Continue=false;
         if(body!=null){
@@ -231,10 +231,14 @@ sealed partial class Station {
         finally{Request("config/options","{\"globalAnnounceEnabled\":true}","PATCH",15000);}
         foreach(string peer in Peers.Keys)Redial(peer);
     }
-    public void Repair(){if(!Host&&Running)Request("db/revert?folder="+Folder,"");}
+    // Finds the files that were changed on this computer and receives them again.
+    public void Repair(Branch b){
+        if(Host||!Running)return;
+        Request("db/scan?folder="+b.Folder,"",timeout:300000);Request("db/revert?folder="+b.Folder,"");
+    }
     public long Received(){return Convert.ToInt64(Get("system/connections")["total"] is Dictionary<string,object> d?d["inBytesTotal"]:0);}
-    bool Status(out string message,out double percent){
-        var stat=Get("db/status?folder="+Folder);
+    bool Status(Branch b,out string message,out double percent){
+        var stat=Get("db/status?folder="+b.Folder);
         long total=Convert.ToInt64(stat["globalBytes"]),left=Convert.ToInt64(stat["needBytes"]);
         bool ready=(string)stat["state"]=="idle"&&Convert.ToInt64(stat["needTotalItems"])==0&&Convert.ToInt64(stat["errors"])==0&&total>0;
         percent=total==0||ready?0:100*(1-(double)left/total);

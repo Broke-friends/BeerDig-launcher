@@ -1,0 +1,187 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace BigDig {
+// A line of builds: the main one or a feature branch. Each has its own shared folder and its own installed game,
+// so a player keeps several of them and switches without downloading again.
+sealed class Branch {
+    public readonly string Key,Name,Home,Cache,Game,Folder;
+    public XElement Offer,Installed;
+    public bool Download,Closed,Leaving;
+    public double Progress;
+    public string Hint="";
+    public bool Main=>Key=="";
+    public string Mark=>Path.Combine(Home,"downloading");
+    public bool Cached=>File.Exists(Path.Combine(Cache,Station.Manifest));
+    public bool Playable=>Installed!=null&&File.Exists(Path.Combine(Game,"BigDig.exe"));
+    public bool Outdated=>Station.Revision(Offer)>Station.Revision(Installed);
+    public bool Stored=>Cached||Installed!=null||Download;
+    public Branch(string root,string key,string name){
+        // The main branch keeps the folders of the earlier versions of the launcher.
+        Key=key;Name=name;Home=key==""?root:Path.Combine(root,"Branches",key);Folder=key==""?"bigdig-test":"bd-branch-"+key;
+        Cache=Path.Combine(Home,"Transfer");Game=Path.Combine(Home,"Game");
+    }
+}
+sealed partial class Station {
+    public const string MainName="master";
+    public readonly Branch Master;
+    public volatile Branch[] Branches;
+    public Branch Current {get;private set;}
+    public Branch Ready; // the branch that Poll reported as "apply"
+    public bool Branching {get;private set;} // an administrator with an older launcher knows only the main branch
+    string wanted; // chosen before, but not known until the list of the administrator is read
+    public string Cache=>Current.Cache;
+    public string Game=>Current.Game;
+    public XElement Offer=>Current.Offer;
+    public bool Download=>Current.Download;
+    public static long Size(XElement doc)=>doc==null?0:(long?)doc.Attribute("size")??doc.Elements("file").Sum(f=>(long)f.Attribute("bytes"));
+    static bool ValidKey(string key)=>key!=null&&Regex.IsMatch(key,"^[0-9a-f]{8}$");
+    public static string BranchName(string text){
+        text=(text??"").Trim();
+        if(text==""||text.Equals("master",StringComparison.OrdinalIgnoreCase)||text.Equals("main",StringComparison.OrdinalIgnoreCase))return MainName;
+        if(!Regex.IsMatch(text,@"^[\p{L}\p{N}][\p{L}\p{N} ._/#-]{0,39}$"))throw new IOException("Название ветки: до 40 знаков, буквы, цифры, пробел и . _ / # -");
+        return text;
+    }
+    public Branch Find(string name)=>Branches.FirstOrDefault(b=>b.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+    static Branch[] Sorted(IEnumerable<Branch> list)=>list.OrderBy(b=>!b.Main).ThenBy(b=>b.Closed).ThenBy(b=>b.Name,StringComparer.OrdinalIgnoreCase).ToArray();
+    // A build is signed for one branch and is not accepted in another one.
+    XElement Build(Branch b,string dir){
+        var doc=Read(dir);
+        if(doc!=null&&(doc.Name!="release"||((string)doc.Attribute("branch")??"")!=b.Key))throw new IOException("Неверный тип пакета");
+        return doc;
+    }
+    void Load(Branch b){
+        Recover(b.Cache);Recover(b.Game);
+        try{b.Installed=Build(b,b.Game);}catch(Exception e) when(!b.Main&&(e is IOException||e is XmlException||e is FormatException)){b.Installed=null;}
+        b.Download=!Host&&File.Exists(b.Mark);
+    }
+    // The owner's list is in the settings. A player finds the branches that were downloaded before on the disk.
+    void LoadBranches(IEnumerable<XElement> saved){
+        var list=new List<Branch>{Master};
+        if(Host)list.AddRange(saved.Where(e=>ValidKey((string)e.Attribute("key"))).Select(e=>new Branch(Root,(string)e.Attribute("key"),(string)e.Attribute("name"))));
+        else if(Directory.Exists(PathIn("Branches")))foreach(string dir in Directory.GetDirectories(PathIn("Branches"))){
+            string key=Path.GetFileName(dir),title=Path.Combine(dir,"name.txt");
+            if(ValidKey(key)&&File.Exists(title))list.Add(new Branch(Root,key,File.ReadAllText(title)){Closed=true});
+        }
+        foreach(var b in list)Load(b);
+        Branches=Sorted(list);
+        wanted=File.Exists(PathIn("branch.txt"))?File.ReadAllText(PathIn("branch.txt")):"";
+        Current=Branches.FirstOrDefault(b=>b.Key==wanted)??Master;
+    }
+    // Takes the branches from the signed profile. True means that the shared folders have to be updated.
+    bool TakeOffers(XElement profile){
+        string Shared()=>string.Join(" ",Branches.Where(IsShared).Select(b=>b.Key));
+        string before=Shared();
+        var known=Branches.Where(b=>!b.Main).ToDictionary(b=>b.Key);var list=new List<Branch>{Master};
+        Master.Offer=profile.Element("offer");Branching=(string)profile.Attribute("branches")=="1";
+        foreach(var e in profile.Elements("branch")){
+            string key=(string)e.Attribute("key");
+            if(!ValidKey(key))continue;
+            if(!known.TryGetValue(key,out var b))b=new Branch(Root,key,(string)e.Attribute("name"));
+            known.Remove(key);b.Offer=e;b.Closed=false;list.Add(b);
+        }
+        // The administrator closed these branches. A downloaded game stays until the player removes it.
+        foreach(var b in known.Values){
+            b.Offer=null;b.Closed=true;
+            if(b.Download){b.Download=false;File.Delete(b.Mark);}
+            if(b.Installed!=null)list.Add(b);
+        }
+        Branches=Sorted(list);
+        if(wanted!=null){Current=Branches.FirstOrDefault(b=>b.Key==wanted)??Current;wanted=null;}
+        if(!Branches.Contains(Current))Select(Master);
+        return before!=Shared();
+    }
+    // Deletes what is left of the closed branches. An installed game stays.
+    void Sweep(){
+        if(Host||!Branching||!Directory.Exists(PathIn("Branches")))return;
+        foreach(string dir in Directory.GetDirectories(PathIn("Branches")).Where(d=>ValidKey(Path.GetFileName(d))))
+            try{
+                var b=Branches.FirstOrDefault(x=>x.Key==Path.GetFileName(dir));
+                if(b==null)CleanSoon(dir);
+                else if(b.Closed){CleanSoon(b.Cache+".next");CleanSoon(b.Cache);}
+            }catch(Exception e) when(e is IOException||e is UnauthorizedAccessException){} // again after the next start
+    }
+    bool IsShared(Branch b)=>Host||!b.Closed&&!b.Leaving&&(b.Download||b.Cached);
+    public void Select(Branch b){
+        Current=b;wanted=null;Write(PathIn("branch.txt"),b.Key);
+        Inspect();if(Host)Survey(null);
+    }
+    public long FreeSpace{get{try{return new DriveInfo(Path.GetPathRoot(Root)).AvailableFreeSpace;}catch(ArgumentException){return -1;}}} // a network folder
+    void RequireSpace(long bytes){
+        long free=FreeSpace;
+        if(free>=0&&free<bytes+1073741824)throw new IOException(string.Format("Нужно {0:0.0} ГиБ свободного места, есть {1:0.0}. Удали ненужную ветку.",bytes/1073741824d+1,free/1073741824d));
+    }
+    public void SetDownload(bool enable)=>SetDownload(Current,enable);
+    public void SetDownload(Branch b,bool enable){
+        if(Host)throw new InvalidOperationException();
+        if(enable){
+            if(!b.Cached&&!b.Download)RequireSpace(Size(b.Offer));
+            Directory.CreateDirectory(b.Home);
+            if(!b.Main)Write(Path.Combine(b.Home,"name.txt"),b.Name);
+            Write(b.Mark,"1");
+        }else File.Delete(b.Mark);
+        b.Download=enable;b.Progress=0;b.Hint="Получаем список файлов…";
+        Inspect();Sync();
+    }
+    void CleanSoon(string dir){
+        // The engine may still be closing the last file.
+        for(int attempt=0;;attempt++)
+            try{Clean(dir);return;}
+            catch(Exception e) when(attempt<40&&(e is IOException||e is UnauthorizedAccessException)){Thread.Sleep(250);}
+    }
+    void RequireClosedGame(Branch b){
+        if(System.Diagnostics.Process.GetProcessesByName("BigDig").Any(p=>IsInstalledGame(p,b)))throw new IOException("Сначала закрой BigDig"+(b.Main?"":", запущенный из ветки "+b.Name));
+    }
+    // Frees the disk of a player. The branch can be downloaded again while it is shared.
+    public void Remove(Branch b){
+        if(Host)throw new InvalidOperationException();
+        RequireClosedGame(b);
+        b.Leaving=true;
+        try{
+            b.Download=false;File.Delete(b.Mark);Sync();
+            CleanSoon(b.Cache+".next");CleanSoon(b.Cache);
+        }finally{b.Leaving=false;}
+        CleanSoon(b.Game+".next");CleanSoon(b.Game);b.Installed=null;
+        if(!b.Main)CleanSoon(b.Home);
+        if(b.Closed){Branches=Branches.Where(x=>x!=b).ToArray();if(Current==b)Select(Master);}
+        Inspect();
+    }
+    // The branch disappears for everybody. The players keep the game that they have already installed.
+    public void CloseBranch(Branch b){
+        if(!Host||b.Main)throw new InvalidOperationException();
+        RequireClosedGame(b);
+        Branches=Branches.Where(x=>x!=b).ToArray();
+        if(Current==b)Select(Master);
+        Save();Survey(null);WriteProfiles();Sync();
+        CleanSoon(b.Home);
+    }
+    // The files are already checked in the ".next" folder. Now the signed list is added and everybody can receive them.
+    void Release(Branch b,XElement doc){
+        if(!b.Main)doc.Add(new XAttribute("branch",b.Key));
+        Sign(doc).Save(Path.Combine(b.Cache+".next",Manifest));
+        bool fresh=!Branches.Contains(b);
+        if(fresh)Branches=Sorted(Branches.Concat(new[]{b}));
+        try{Replace(b.Cache);}
+        catch{if(fresh)Branches=Branches.Where(x=>x!=b).ToArray();throw;}
+        Save();WriteProfiles();
+    }
+    Branch FindOrCreate(string text){
+        string name=BranchName(text);
+        return Find(name)??new Branch(Root,Guid.NewGuid().ToString("N").Substring(0,8),name);
+    }
+    // The installed game and the received files are the same data on the disk. The engine never changes a file in place:
+    // it writes a new one and swaps them, so an update does not touch the installed game.
+    static void Link(string source,string destination){
+        if(!CreateHardLink(destination,source,IntPtr.Zero))File.Copy(source,destination);
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,EntryPoint="CreateHardLinkW")]static extern bool CreateHardLink(string link,string file,IntPtr security);
+}
+}
