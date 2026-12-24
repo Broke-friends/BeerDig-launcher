@@ -1,4 +1,4 @@
-﻿param([string]$SdkRoot, [string]$Archive, [switch]$NetworkTest)
+﻿param([string]$SdkRoot, [string]$Archive, [string]$Team, [switch]$NetworkTest)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 if(!$SdkRoot){
@@ -37,40 +37,43 @@ try {
     $writer.Write([int]22)
     $writer.Write($buffer.ToArray())
 } finally {$writer.Dispose();$buffer.Dispose();$graphics.Dispose();$bmp.Dispose();$logo.Dispose()}
-function New-BigDigBinary($name,$kind,$entry){
+function New-BigDigBinary($name,$kind,$entry,$main){
     $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /out:$name $refs Release.cs Network.cs Theme.cs Team.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs Release.cs Network.cs Theme.cs Team.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
-New-BigDigBinary "$work/BigDigLauncher.exe" winexe Window.cs
-foreach($role in 'Launcher','Publisher'){
-    $folder=if($role -eq 'Launcher'){'BigDigTester'}else{'Publisher'}
-    $path=Join-Path $work $folder
-    New-Item "$path/Engine" -ItemType Directory -Force | Out-Null
-    $items=@("$folder/BigDig$role.exe","$folder/README.txt")
-    Copy-Item "$work/BigDigLauncher.exe" "$path/BigDig$role.exe" -Force
-    $instructions=if($role -eq 'Launcher'){'Tester.md'}else{'Publisher.md'}
-    Copy-Item $instructions "$path/README.txt" -Force
-    foreach($file in 'syncthing.exe','AUTHORS.txt','LICENSE.txt','README.txt'){
-        Copy-Item "$engine/$file" "$path/Engine/$file" -Force
-        $items+="$folder/Engine/$file"
-    }
-    if($role -eq 'Publisher'){
-        Copy-Item "$work/BigDigTester.zip" "$path/Client.zip" -Force
-        $items+="$folder/Client.zip"
-    }
-    # Never package a whole directory. A previous run may contain Storage and private keys.
-    $run=Start-Process -FilePath "$path/BigDig$role.exe" -ArgumentList '--ui-test' -Wait -WindowStyle Hidden -PassThru
-    if($run.ExitCode -or !(Test-Path "$path/preview.png")){throw "UI smoke test failed in $folder"}
-    Push-Location $work
-    try {
-        tar.exe -acf "$folder.zip" @items
-        if($LASTEXITCODE){throw 'Packaging failed'}
-    } finally {Pop-Location}
+$folder='BigDigLauncher'
+$path=Join-Path $work $folder
+New-Item "$path/Engine" -ItemType Directory -Force | Out-Null
+New-BigDigBinary "$path/BigDigLauncher.exe" winexe Window.cs BigDig.Window
+Copy-Item Guide.md "$path/README.txt" -Force
+$items=@("$folder/BigDigLauncher.exe","$folder/README.txt")
+foreach($file in 'syncthing.exe','AUTHORS.txt','LICENSE.txt','README.txt'){
+    Copy-Item "$engine/$file" "$path/Engine/$file" -Force
+    $items+="$folder/Engine/$file"
 }
+# One program for everybody. Check the pages and the tabs of each role.
+foreach($role in 'player','editor','owner'){
+    Remove-Item "$path/error.txt" -ErrorAction SilentlyContinue
+    $run=Start-Process -FilePath "$path/BigDigLauncher.exe" -ArgumentList '--ui-test',$role -Wait -WindowStyle Hidden -PassThru
+    if($run.ExitCode -or !(Test-Path "$path/$role-play.png")){throw "UI test failed for $role. $(Get-Content "$path/error.txt" -Raw)"}
+}
+# Never package a whole directory. A previous run may contain Storage and private keys.
+if($Team){Copy-Item $Team "$path/team.txt" -Force;$items+="$folder/team.txt"}
+Push-Location $work
+try {
+    Remove-Item "$folder.zip" -ErrorAction SilentlyContinue
+    tar.exe -acf "$folder.zip" @items
+    if($LASTEXITCODE){throw 'Packaging failed'}
+} finally {Pop-Location}
 if($NetworkTest){
-    New-BigDigBinary "$work/Test.exe" exe Test.cs
-    Push-Location $work
-    try { & "$work/Test.exe" "$engine/syncthing.exe";if($LASTEXITCODE){throw 'Network test failed'} }
-    finally {Pop-Location}
+    New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
+    # The parts use different ports and folders, so they run together.
+    $jobs=foreach($part in 'live','window','ghost','ghost-old'){
+        Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
+    }
+    foreach($job in $jobs){$null=$job.Handle}
+    $jobs | Wait-Process
+    foreach($part in 'live','window','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
+    if($jobs | Where-Object ExitCode -ne 0){throw 'Network test failed'}
 }

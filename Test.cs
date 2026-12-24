@@ -1,59 +1,215 @@
 ﻿using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Diagnostics;
 using System.Threading;
+using System.Windows.Forms;
+using System.IO.Compression;
+using System.Collections.Generic;
 namespace BigDig {
+// Test.exe <syncthing.exe> live|window|ghost|ghost-old|relay|relay-old
+// Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
-    static void WaitFor(Func<bool> done,string name){
-        for(int i=0;i<180;i++){if(done()){Console.WriteLine("OK "+name);return;}Thread.Sleep(400);}
+    static double WaitFor(Func<bool> done,string name,int seconds=72){
+        var clock=Stopwatch.StartNew();
+        while(clock.Elapsed.TotalSeconds<seconds){if(done()){Console.WriteLine("OK "+name+"   "+clock.Elapsed.TotalSeconds.ToString("0.0")+" s");return clock.Elapsed.TotalSeconds;}Thread.Sleep(400);}
         throw new Exception("Timeout "+name);
     }
-    static string Pump(Station p){
-        string cmd=p.Poll();
-        if(cmd=="reload"){p.Stop();p.Start();}
-        return cmd;
+    static void Game(string dir,byte[] bytes){
+        Directory.CreateDirectory(dir+@"\BigDig_Data");
+        File.WriteAllText(dir+@"\BigDig.exe","dummy");File.WriteAllText(dir+@"\BigDig_Data\globalgamemanagers","dummy");
+        File.WriteAllBytes(dir+@"\UnityPlayer.dll",bytes);
     }
-    static void Main(string[] args){try{Run(args);}catch(Exception e){Console.WriteLine(e);Environment.ExitCode=1;}}
-    static void Run(string[] args){
-        string engine=Path.GetFullPath(args[0]); string dir=Guid.NewGuid().ToString("N");Directory.CreateDirectory(dir);Directory.SetCurrentDirectory(dir);Console.WriteLine(dir);
+    static void Meet(Station owner,Station player,string name){
+        owner.Loopback[player.Id]=player.Port;player.Loopback[owner.Id]=owner.Port;
+        player.Connect(owner.Invite);
+    }
+    static Player Row(Station s,string name)=>s.Roster.FirstOrDefault(p=>p.Name==name)??new Player();
+    [STAThread] static void Main(string[] args){
+        Console.OutputEncoding=new System.Text.UTF8Encoding(false);
+        string mode=args.Length>1?args[1]:"live",engine=Path.GetFullPath(args[0]),dir="test-"+mode+"-"+Guid.NewGuid().ToString("N").Substring(0,8);
+        Directory.CreateDirectory(dir);Directory.SetCurrentDirectory(dir);Console.WriteLine(dir);
+        try{
+            if(mode=="live")Live(engine);
+            else if(mode=="window")Windows(engine);
+            else if(mode=="full")Full(engine,args[2]);
+            else if(mode.StartsWith("ghost"))Ghost(engine,mode=="ghost");
+            else if(mode.StartsWith("relay"))Relay(engine,mode=="relay");
+            else throw new Exception("Unknown test "+mode);
+            Console.WriteLine("PASSED "+mode);
+        }catch(Exception e){Console.WriteLine(e);Environment.ExitCode=1;}
+    }
+    static void Live(string engine){
         using(var owner=new Station("a",true,engine){Local=true,Port=34311})
         using(var tester=new Station("b",false,engine){Local=true,Port=34312})
         using(var editor=new Station("c",false,engine){Local=true,Port=34313}){
-            Directory.CreateDirectory(@"src\BigDig_Data");
-            File.WriteAllText(@"src\BigDig.exe","dummy");File.WriteAllText(@"src\BigDig_Data\globalgamemanagers","dummy");
-            var bytes=new byte[32*1024*1024];new Random(345).NextBytes(bytes);
-            File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
-            foreach(var peer in new[]{tester,editor}){
-                owner.Member(peer.Id,"Guest",false);owner.Loopback[peer.Id]=peer.Port;peer.Connect(owner.Invite);peer.Loopback[owner.Id]=owner.Port;
-            }
+            var bytes=new byte[32*1024*1024];new Random(345).NextBytes(bytes);Game("src",bytes);
+            Meet(owner,tester,"Guest");Meet(owner,editor,"Builder");
             owner.Member(editor.Id,"Builder",true);
             owner.Publish("src","1","notes");owner.Start();tester.Start();editor.Start();
-            WaitFor(()=>{Pump(tester);Pump(editor);return Station.Version(tester.Offer)=="1"&&editor.CanPublish&&editor.Name=="Builder";},"signed profiles and offer");
-            CheckThat(!tester.CanPublish&&!File.Exists(Path.Combine(tester.Cache,"BigDig.exe")),"no game transfer before install");
-            tester.Stop();try{tester.Publish("src","BAD","");throw new Exception("wrong role");}catch(InvalidOperationException){}
-            tester.SetDownload(true);tester.Start();WaitFor(()=>Pump(tester)=="apply","first install");tester.Stop();tester.Apply();tester.SetDownload(false);tester.Start();
+            WaitFor(()=>{owner.Poll();editor.Poll();return editor.CanPublish&&editor.Name=="Builder";},"publisher profile");
+            // From here nobody may lose the connection until a member is removed.
+            owner.Drops=0;
+            owner.Member(tester.Id,"Guest",false);
+            WaitFor(()=>{owner.Poll();tester.Poll();return Station.Version(tester.Offer)=="1";},"player added while the network is running");
+            tester.Drops=editor.Drops=0; // before that the owner refused the unknown player
+            CheckThat(!tester.CanPublish&&tester.Roster.Length==0&&!File.Exists(Path.Combine(tester.Cache,"BigDig.exe")),"no game transfer and no team list for a player");
+            WaitFor(()=>{owner.Poll();var p=Row(owner,"Guest");return p.Online&&p.Known&&p.Revision==0&&!p.Loading;},"owner sees: not installed");
+            try{tester.Publish("src","BAD","");throw new Exception("wrong role");}catch(InvalidOperationException){}
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"first install");
+            WaitFor(()=>{owner.Poll();return Row(owner,"Guest").Loading&&Row(owner,"Guest").Percent==100;},"owner sees the download");
+            tester.Apply();
+            WaitFor(()=>{owner.Poll();tester.Poll();return Row(owner,"Guest").Version=="1"&&!Row(owner,"Guest").Loading;},"owner sees the installed build");
+            WaitFor(()=>{owner.Poll();editor.Poll();return Row(editor,"Guest").Version=="1"&&Row(editor,"Администратор").Owner;},"publisher sees the team and its builds");
             bytes[8000000]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
-            editor.Stop();editor.Publish("src","2","remote update");editor.Start();
-            WaitFor(()=>owner.Poll()==editor.Id,"authorized upload");owner.Stop();owner.AcceptUpload(editor.Id);owner.Start();
-            WaitFor(()=>{Pump(tester);Pump(editor);return Station.Version(tester.Offer)=="2"&&editor.Pending==null;},"publication and receipt");
-            tester.Stop();tester.SetDownload(true);tester.Start();WaitFor(()=>Pump(tester)=="apply","update");Console.WriteLine("bytes received "+tester.Received());
-            tester.Stop();tester.Apply();CheckThat(bytes.SequenceEqual(File.ReadAllBytes(@"b\Game\UnityPlayer.dll")),"installed bytes");
+            editor.Publish("src","2","remote update");
+            WaitFor(()=>{editor.Poll();return owner.Poll()==editor.Id;},"authorized upload");owner.AcceptUpload(editor.Id);
+            WaitFor(()=>{owner.Poll();tester.Poll();editor.Poll();return Station.Version(tester.Offer)=="2"&&editor.Pending==null;},"publication and receipt");
+            CheckThat(Row(owner,"Guest").Revision<Station.Revision(owner.Offer),"owner sees an outdated build");
+            long before=tester.Received();
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"update");Console.WriteLine("bytes received "+(tester.Received()-before));
+            tester.Apply();CheckThat(bytes.SequenceEqual(File.ReadAllBytes(@"b\Game\UnityPlayer.dll")),"installed bytes");
+            owner.Apply();CheckThat(bytes.SequenceEqual(File.ReadAllBytes(@"a\Game\UnityPlayer.dll"))&&owner.Roster[0].Version=="2","owner installs the build from this computer");
+            WaitFor(()=>{owner.Poll();tester.Poll();return Row(owner,"Guest").Version=="2";},"owner sees the updated build");
+            bytes[9000000]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);owner.Publish("src","3","owner update");
+            WaitFor(()=>{owner.Poll();tester.Poll();return Station.Version(tester.Offer)=="3";},"publication without a network restart");
+            owner.PackClient(@"..\BigDigLauncher","player.zip");
+            using(var zip=ZipFile.OpenRead("player.zip"))using(var text=new StreamReader(zip.GetEntry("BigDigLauncher/team.txt").Open()))
+                CheckThat(zip.Entries.Count==7&&text.ReadToEnd()==owner.Invite&&!zip.Entries.Any(e=>e.FullName.Contains("Storage")),"player archive");
+            CheckThat(owner.Drops==0&&tester.Drops==0&&editor.Drops==0&&owner.Heals+tester.Heals+editor.Heals==0,"no connection was lost during installs, updates and team changes");
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"third build");tester.SetDownload(false);
             File.WriteAllText(@"b\Transfer\BigDig.exe","corrupt");
             try{tester.Apply();throw new Exception("accepted tamper");}catch(IOException){}
-            CheckThat(File.ReadAllText(@"b\Game\BigDig.exe")=="dummy","tamper rejection");
-            owner.Stop();owner.Member(editor.Id,"Guest 2",false);owner.Start();
-            WaitFor(()=>{Pump(editor);return !editor.CanPublish&&editor.Name=="Guest 2";},"rename and revoke");
-            owner.Stop();try{owner.AcceptUpload(editor.Id);throw new Exception("revocation failed");}catch(InvalidOperationException){}
+            CheckThat(File.ReadAllText(@"b\Game\BigDig.exe")=="dummy"&&Station.Version(tester.Read(tester.Game))=="2","tamper rejection");
+            File.WriteAllText(@"b\State\state.xml","<state app='x' version='"+new string('9',9000)+"' revision='1' loading='false'/>");
+            Thread.Sleep(4000);owner.Poll();CheckThat(Row(owner,"Guest").Version.Length<=48,"oversized report is ignored");
+            owner.Member(editor.Id,"Guest 2",false);
+            WaitFor(()=>{owner.Poll();editor.Poll();return !editor.CanPublish&&editor.Name=="Guest 2"&&editor.Roster.Length==0;},"rename and revoke");
+            try{owner.AcceptUpload(editor.Id);throw new Exception("revocation failed");}catch(InvalidOperationException){}
             owner.Member(tester.Id,"",false,true);
-            CheckThat(!owner.Peers.ContainsKey(tester.Id),"remove");
-            editor.Stop();
-            using(var check=new Station("a",true,engine)){
+            CheckThat(!owner.Peers.ContainsKey(tester.Id)&&owner.Roster.Length==2,"remove");
+            WaitFor(()=>{owner.Poll();tester.Poll();return !tester.Linked;},"removed player is disconnected");
+            editor.Stop();owner.Stop();
+            using(var check=new Station("a",true,engine))
                 CheckThat(check.Id==owner.Id&&check.Peers.Count==1&&!check.IsEditor(editor.Id),"owner ID and saved roles after restart");
-            }
-            using(var check=new Station("c",false,engine)){
+            using(var check=new Station("c",false,engine))
                 CheckThat(check.Id==editor.Id&&check.Name=="Guest 2"&&!check.CanPublish,"tester ID and role after restart");
+        }
+    }
+    // Real windows of the owner and of a player, operated through their buttons.
+    static void Windows(string engine){
+        Application.EnableVisualStyles();
+        // DoEvents removes the automatic context, then "await" would continue on another thread.
+        WindowsFormsSynchronizationContext.AutoInstall=false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using(var owner=new Station("a",true,engine){Local=true,Port=34341})
+        using(var player=new Station("b",false,engine){Local=true,Port=34342})
+        using(var boss=new Window(owner,false))using(var guest=new Window(player,false)){
+            var asked=new List<string>();Window.Answer=title=>{asked.Add(title);return true;};
+            var bytes=new byte[4*1024*1024];new Random(5).NextBytes(bytes);Game("src",bytes);
+            Meet(owner,player,"Guest");
+            foreach(var w in new[]{boss,guest}){w.StartPosition=FormStartPosition.Manual;w.Location=new System.Drawing.Point(-16000,-16000);w.ShowInTaskbar=false;w.Show();}
+            Func<Window,string,ActionKey> find=(w,text)=>w.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled);
+            Action<Window,string> press=(w,text)=>{WaitFor(()=>{Application.DoEvents();return find(w,text)!=null;},"button «"+text+"»",40);find(w,text).PerformClick();Application.DoEvents();};
+            Action<Func<bool>,string> until=(done,name)=>WaitFor(()=>{Application.DoEvents();return done();},name,60);
+            Func<Window,TextBox[]> fields=w=>w.Controls.OfType<Field>().Select(f=>f.Edit).ToArray();
+            CheckThat(find(guest,"Команда")==null&&find(guest,"Публикация")==null,"player has no extra tabs");
+            press(boss,"Команда");press(boss,"+ Добавить");
+            fields(boss)[0].Text=player.Id;fields(boss)[1].Text="Guest";press(boss,"Добавить");
+            until(()=>find(boss,"Изменить")!=null,"player is in the list");
+            press(boss,"Публикация");fields(boss)[0].Text=Path.GetFullPath("src");fields(boss)[1].Text="1.0";press(boss,"Опубликовать");
+            press(guest,"Установить");until(()=>find(guest,"Играть")!=null,"player installed the game");
+            press(boss,"Игра");press(boss,"Установить");until(()=>find(boss,"Играть")!=null,"owner installed the game");
+            press(boss,"Команда");until(()=>Row(owner,"Guest").Version=="1.0"&&!Row(owner,"Guest").Loading,"list shows the build");boss.Snapshot("owner.png");
+            press(boss,"Изменить");press(boss,"Паблишер");press(boss,"Сохранить");
+            press(guest,"Команда");until(()=>player.Roster.Length==2&&Row(player,"Guest").Version=="1.0","new publisher sees the team");guest.Snapshot("publisher.png");
+            CheckThat(find(guest,"Изменить")==null&&find(guest,"+ Добавить")==null,"publisher cannot change the team");
+            bytes[5]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
+            press(guest,"Публикация");fields(guest)[0].Text=Path.GetFullPath("src");fields(guest)[1].Text="1.1";press(guest,"Опубликовать");
+            press(guest,"Игра");press(guest,"Обновить");until(()=>find(guest,"Играть")!=null&&Station.Version(player.Read(player.Game))=="1.1","publisher installed his own update");
+            CheckThat(owner.Drops==0&&owner.Heals+player.Heals==0,"windows kept the connection");
+            CheckThat(string.Join(",",asked)=="Опубликовать сборку?,Дать права паблишера?,Опубликовать сборку?","dialogs: "+string.Join(",",asked));
+            foreach(var w in new[]{guest,boss}){w.Close();until(()=>!w.Visible,"window closed");}
+            CheckThat(!owner.Running&&!player.Running,"network stopped with the windows");
+        }
+    }
+    // A real build of several gigabytes. The connection must survive the long checks of files.
+    static void Full(string engine,string source){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34361})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34362}){
+            Meet(owner,tester,"Guest");owner.Member(tester.Id,"Guest",false);owner.Start();tester.Start();
+            WaitFor(()=>{owner.Poll();tester.Poll();return owner.Linked&&tester.Linked;},"connection");
+            owner.Drops=tester.Drops=0;int errors=0,streak=0,worst=0;var percents=new HashSet<int>();
+            Func<Station,string> poll=s=>{try{var c=s.Poll();streak=0;return c;}catch(Exception){errors++;worst=Math.Max(worst,++streak);return null;}};
+            for(int version=1;version<3;version++){
+                var clock=Stopwatch.StartNew();owner.Publish(source,version.ToString(),"");Console.WriteLine("published in "+clock.Elapsed.TotalSeconds.ToString("0")+" s");
+                WaitFor(()=>{poll(owner);poll(tester);return Station.Version(tester.Offer)==version.ToString();},"build "+version+" is offered",300);
+                long before=tester.Received();tester.SetDownload(true);
+                WaitFor(()=>{poll(owner);var p=Row(owner,"Guest");if(p.Loading&&p.Percent>=0)percents.Add((int)p.Percent);return poll(tester)=="apply";},"build "+version+" is downloaded",400);
+                Console.WriteLine("received MB "+(tester.Received()-before)/1048576);
+                clock.Restart();tester.Apply();Console.WriteLine("installed in "+clock.Elapsed.TotalSeconds.ToString("0")+" s");
+                WaitFor(()=>{poll(owner);poll(tester);return Row(owner,"Guest").Version==version.ToString();},"owner sees build "+version);
             }
+            Console.WriteLine("download percents seen by the owner: "+string.Join(" ",percents.OrderBy(x=>x)));
+            Console.WriteLine("poll errors "+errors+", longest streak "+worst);
+            CheckThat(owner.Drops+tester.Drops+owner.Heals+tester.Heals==0,"no connection was lost");
+        }
+    }
+    // A relay or a VPN that does not tell the owner that the player's process is gone.
+    sealed class DeafRelay {
+        readonly TcpListener listener;readonly int target;
+        public DeafRelay(int port,int target){this.target=target;listener=new TcpListener(IPAddress.Loopback,port);listener.Start();new Thread(Accept){IsBackground=true}.Start();}
+        static readonly List<TcpClient> open=new List<TcpClient>();
+        void Accept(){while(true){var inner=listener.AcceptTcpClient();var outer=new TcpClient();outer.Connect(IPAddress.Loopback,target);lock(open){open.Add(inner);open.Add(outer);}Pump(inner,outer,false);Pump(outer,inner,true);}}
+        // The owner's half keeps swallowing data after the player's half has gone.
+        static void Pump(TcpClient from,TcpClient to,bool close){
+            new Thread(()=>{
+                var buffer=new byte[65536];int n;
+                try{
+                    while((n=from.GetStream().Read(buffer,0,buffer.Length))>0)
+                        try{to.GetStream().Write(buffer,0,n);}catch(IOException){}catch(InvalidOperationException){}
+                }catch(IOException){}catch(InvalidOperationException){}
+                if(close)to.Close();
+            }){IsBackground=true}.Start();
+        }
+    }
+    static void Ghost(string engine,bool repaired){
+        int port=repaired?34321:34331;
+        new DeafRelay(port+5,port);
+        using(var owner=new Station("a",true,engine){Local=true,Port=port,Watchdog=repaired})
+        using(var tester=new Station("b",false,engine){Local=true,Port=port+1}){
+            var bytes=new byte[8*1024*1024];new Random(7).NextBytes(bytes);Game("src",bytes);
+            Meet(owner,tester,"Guest");
+            owner.Loopback[tester.Id]=port+9;tester.Loopback[owner.Id]=port+5; // only the player can call
+            owner.Member(tester.Id,"Guest",false);owner.Publish("src","1","notes");
+            owner.Start();tester.Start();
+            WaitFor(()=>{owner.Poll();tester.Poll();return Station.Version(tester.Offer)=="1"&&owner.Linked;},"first connection");
+            tester.Crash();Thread.Sleep(1500);owner.Poll();
+            CheckThat(owner.Linked,"owner still keeps the dead connection");
+            tester.SetDownload(true);tester.Start();
+            if(repaired){WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"install after the lost goodbye",60);CheckThat(owner.Heals>0,"dead connection was dropped");}
+            else{
+                bool worked=false;var clock=Stopwatch.StartNew();
+                while(clock.Elapsed.TotalSeconds<50&&!worked){owner.Poll();worked=tester.Poll()=="apply";Thread.Sleep(400);}
+                CheckThat(!worked,"without the watchdog the player is stuck for at least 50 s");
+            }
+        }
+    }
+    // Real discovery and relay servers. The owner restarts and receives another relay.
+    static void Relay(string engine,bool repaired){
+        using(var owner=new Station("a",true,engine){RelayOnly=true})
+        using(var tester=new Station("b",false,engine){RelayOnly=true,Watchdog=repaired}){
+            var bytes=new byte[1024*1024];new Random(7).NextBytes(bytes);Game("src",bytes);
+            tester.Connect(owner.Invite);owner.Member(tester.Id,"Guest",false);owner.Publish("src","1","notes");
+            owner.Start();tester.Start();
+            WaitFor(()=>{owner.Poll();tester.Poll();return Station.Version(tester.Offer)=="1";},"first connection through a relay",400);
+            owner.Stop();owner.Start();
+            Thread.Sleep(1500);tester.Poll();
+            WaitFor(()=>{owner.Poll();tester.Poll();return tester.Linked&&owner.Linked;},"connection after the owner restarted",420);
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"install through a relay",120);
         }
     }
 }

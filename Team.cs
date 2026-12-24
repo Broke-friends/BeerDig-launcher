@@ -2,33 +2,45 @@
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Xml;
 using System.Xml.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.IO.Compression;
 
 namespace BigDig {
+sealed class Player {
+    public string Id="",Name="",Version="",Link="",App="";
+    public long Revision;
+    public bool Owner,Editor,Online,Known,Loading;
+    public double Percent=-1;
+    public DateTime Seen;
+}
 sealed partial class Station {
     // All membership decisions are made at the owner. Each publisher has an
     // isolated upload directory. A new grant starts a new channel.
     readonly Dictionary<string,string> grants=new Dictionary<string,string>();
     readonly Dictionary<string,string> receipts=new Dictionary<string,string>();
+    readonly HashSet<string> refused=new HashSet<string>();
     public string Name { get; private set; }
-    public string Grant { get; private set; }
+    public string Grant { get; private set; }="";
     public string Receipt { get; private set; }
     public bool CanPublish=>Host||!string.IsNullOrEmpty(Grant);
     public bool IsEditor(string id)=>grants.ContainsKey(id);
     public bool Download {get; private set;}
     public XElement Offer {get;private set;}
-    public volatile Dictionary<string,string> Presence=new Dictionary<string,string>();
+    public volatile Player[] Roster=new Player[0];
     public double Progress;
     public string Hint="";
     public bool Linked;
     public string Destination=>PathIn("Uploads");
     string BadgeId(string id)=>"bd-user-"+id.Replace("-","").ToLowerInvariant();
+    string StateId(string id)=>"bd-state-"+id.Replace("-","").ToLowerInvariant();
     string Badge(string id)=>Path.Combine(Root,"Profiles",id);
+    string StateOf(string id)=>Path.Combine(Root,"States",id);
     string Upload(string grant)=>Path.Combine(Destination,grant);
-    const string UploadManifest="submission.xml";
+    const string UploadManifest="submission.xml",StateFile="state.xml";
     public static string Version(XElement doc)=>(string)doc?.Attribute("version")??"";
     public static long Revision(XElement doc)=>(long?)doc?.Attribute("revision")??0L;
     public static string Notes(XElement doc)=>(string)doc?.Element("notes")??"";
@@ -49,7 +61,7 @@ sealed partial class Station {
         return id;
     }
     public void Member(string raw,string nickname,bool editor,bool remove=false){
-        if(!Host||Running)throw new InvalidOperationException("Список доступен администратору.");
+        if(!Host)throw new InvalidOperationException("Список доступен администратору.");
         string id=RequireId(raw);
         if(id==Id)throw new IOException("Это твой ID.");
         nickname=nickname.Trim();
@@ -57,7 +69,7 @@ sealed partial class Station {
         if(remove)Peers.Remove(id);else Peers[id]=nickname;
         if(!editor||remove){grants.Remove(id);receipts.Remove(id);}
         else if(!IsEditor(id))grants[id]=Guid.NewGuid().ToString("N");
-        Save();WriteProfiles();
+        Save();Survey(null);WriteProfiles();Sync();
     }
     public void Connect(string invite){
         if(Host||Running)throw new InvalidOperationException();
@@ -68,25 +80,23 @@ sealed partial class Station {
         Publisher=id;Pin=parts[1];Peers.Clear();Peers[id]="BigDig";Save();LoadBadge();
     }
     public void Save(){
-        var x=new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),
+        var x=new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),new XAttribute("port",listen),
             Peers.Select(p=>new XElement("peer",new XAttribute("id",p.Key),
                 new XAttribute("grant",grants.TryGetValue(p.Key,out var g)?g:""),
                 new XAttribute("receipt",receipts.TryGetValue(p.Key,out var r)?r:""),p.Value)));
         Write(PathIn("settings.xml"),x.ToString());
     }
-    // Only the public device ID and signing fingerprint leave the owner's machine.
-    public void PackClient(string template,string destination){
+    // Everybody uses the same program. Only the public device ID and the signing fingerprint are added to it.
+    public void PackClient(string program,string destination){
         if(!Host)throw new InvalidOperationException();
         string tmp=destination+".tmp";
-        using(var input=ZipFile.OpenRead(template))
         using(var file=new FileStream(tmp,FileMode.Create,FileAccess.Write))
         using(var output=new ZipArchive(file,ZipArchiveMode.Create)){
             foreach(string name in new[]{"BigDigLauncher.exe","README.txt","Engine/syncthing.exe","Engine/AUTHORS.txt","Engine/LICENSE.txt","Engine/README.txt"}){
-                string path="BigDigTester/"+name;
-                using(var src=input.GetEntry(path).Open())
-                using(var dst=output.CreateEntry(path).Open())src.CopyTo(dst);
+                using(var src=File.OpenRead(Path.Combine(program,name.Replace('/','\\'))))
+                using(var dst=output.CreateEntry("BigDigLauncher/"+name).Open())src.CopyTo(dst);
             }
-            using(var writer=new StreamWriter(output.CreateEntry("BigDigTester/team.txt").Open()))writer.Write(Invite);
+            using(var writer=new StreamWriter(output.CreateEntry("BigDigLauncher/team.txt").Open()))writer.Write(Invite);
         }
         if(File.Exists(destination))File.Replace(tmp,destination,null);else File.Move(tmp,destination);
     }
@@ -94,6 +104,11 @@ sealed partial class Station {
         if(!Host)return;
         var release=Read(Cache);
         Offer=release;
+        // Publishers see the same list of builds as the owner, but without device IDs.
+        var team=new XElement("team",Roster.Select(p=>new XElement("player",new XAttribute("name",p.Name),
+            new XAttribute("owner",p.Owner),new XAttribute("editor",p.Editor),new XAttribute("online",p.Online),new XAttribute("known",p.Known),
+            new XAttribute("loading",p.Loading),new XAttribute("version",p.Version),new XAttribute("revision",p.Revision),
+            new XAttribute("seen",p.Online||p.Seen==default(DateTime)?0:p.Seen.Ticks))));
         foreach(var p in Peers){
             string id=p.Key;
             var badge=new XElement("profile",new XAttribute("id",id),new XAttribute("name",p.Value),
@@ -102,16 +117,30 @@ sealed partial class Station {
             if(release!=null)badge.Add(new XElement("offer",new XAttribute("version",Version(release)),
                 new XAttribute("revision",Revision(release)),new XAttribute("size",release.Elements("file").Sum(f=>(long)f.Attribute("bytes"))),
                 new XElement("notes",Notes(release))));
+            if(IsEditor(id))badge.Add(team);
             Directory.CreateDirectory(Badge(id));
             string path=Path.Combine(Badge(id),Manifest);
             string xml=Sign(badge).ToString();
             if(!File.Exists(path)||File.ReadAllText(path)!=xml)Write(path,xml);
         }
+        teamKey=TeamKey();writtenAt=DateTime.UtcNow;
     }
+    string teamKey;DateTime writtenAt;
+    string TeamKey()=>string.Join("|",Roster.Select(p=>p.Name+p.Editor+p.Online+p.Known+p.Loading+p.Version+p.Revision));
     // In-memory state for the isolated --ui-test process only.
-    internal void PreviewOffer(){
-        Name="Игрок";Linked=true;
-        Offer=new XElement("offer",new XAttribute("revision",2),new XAttribute("version","2026.12.24"),new XAttribute("size",13181281181L));
+    internal void Preview(string role){
+        Linked=true;
+        Offer=new XElement("offer",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"),new XAttribute("size",2190433321L));
+        if(role!="owner"){Name="Игрок";Grant=role=="editor"?Guid.NewGuid().ToString("N"):"";}
+        Roster=new[]{
+            new Player{Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2},
+            new Player{Name="Игрок 1",Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2,Link="домашняя сеть"},
+            new Player{Name="Игрок 2",Online=true,Known=true,Loading=true,Percent=43,Version="2026.12.22-1910",Revision=1,Link="напрямую"},
+            new Player{Name="Игрок 3",Known=true,Version="2026.12.22-1910",Revision=1,Seen=new DateTime(2026,12,23,21,40,0,DateTimeKind.Local)},
+            new Player{Name="Игрок 4",Online=true,Known=true,Link="через посредника"},
+            new Player{Name="Игрок 5"},
+        };
+        if(role=="owner")for(int i=1;i<Roster.Length;i++){string id=string.Join("-",Enumerable.Repeat(new string((char)('A'+i),7),8));Roster[i].Id=id;Peers[id]=Roster[i].Name;if(i==1)grants[id]="";}
     }
     public void LoadBadge(){
         if(Host){Name="Администратор";Offer=Read(Cache);return;}
@@ -120,30 +149,67 @@ sealed partial class Station {
         if(p.Name!="profile"||(string)p.Attribute("id")!=Id)throw new IOException("Получен чужой профиль");
         Name=(string)p.Attribute("name");Grant=(string)p.Attribute("grant")??"";
         Receipt=(string)p.Attribute("receipt");Offer=p.Element("offer");
+        Roster=(p.Element("team")?.Elements("player")??Enumerable.Empty<XElement>()).Select(e=>new Player{
+            Name=(string)e.Attribute("name"),Owner=(bool)e.Attribute("owner"),Editor=(bool)e.Attribute("editor"),Online=(bool)e.Attribute("online"),
+            Known=(bool)e.Attribute("known"),Loading=(bool)e.Attribute("loading"),Version=(string)e.Attribute("version"),Revision=(long)e.Attribute("revision"),
+            Seen=new DateTime((long)e.Attribute("seen"),DateTimeKind.Utc)}).ToArray();
     }
     public void SetDownload(bool enable){
-        if(Host||Running)throw new InvalidOperationException();
+        if(Host)throw new InvalidOperationException();
         Download=enable;
         if(enable)Write(PathIn("downloading"),"1");else File.Delete(PathIn("downloading"));
+        Progress=0;Hint="Получаем список файлов…";
+        Inspect();Sync();
     }
-    void AddShares(XElement configDoc,XElement template,XElement data){
-        if(!Host&&!Download)data.SetElementValue("paused","true");
-        void Add(string id,string path,bool send,string peer){
-            Directory.CreateDirectory(Path.Combine(path,".stfolder"));
-            var f=new XElement(template.Element("folder"));
-            f.SetAttributeValue("id",id);f.SetAttributeValue("path",path);
-            f.SetAttributeValue("label",id);f.SetAttributeValue("type",send?"sendonly":"receiveonly");
-            f.SetAttributeValue("fsWatcherDelayS",1);f.SetAttributeValue("rescanIntervalS",60);
-            f.Elements("device").Remove();
-            f.Add(new XElement("device",new XAttribute("id",Id)),new XElement("device",new XAttribute("id",peer)));
-            configDoc.AddFirst(f);
+    // Which build is installed on this computer. A player's launcher sends it to the owner.
+    string ownVersion="";long ownRevision;
+    void Inspect(){
+        var game=File.Exists(Path.Combine(Game,"BigDig.exe"))?Read(Game):null;
+        ownVersion=Version(game);ownRevision=Revision(game);
+        if(Host)return;
+        string path=Path.Combine(PathIn("State"),StateFile);
+        string text=new XElement("state",new XAttribute("app",AppVersion),new XAttribute("version",ownVersion),
+            new XAttribute("revision",ownRevision),new XAttribute("loading",Download)).ToString();
+        Directory.CreateDirectory(PathIn("State"));
+        if(!File.Exists(path)||File.ReadAllText(path)!=text)Write(path,text);
+    }
+    static string Clip(string text,int length){
+        text=new string((text??"").Where(c=>!char.IsControl(c)).ToArray());
+        return text.Length>length?text.Substring(0,length):text;
+    }
+    void ReadState(Player p){
+        string path=Path.Combine(StateOf(p.Id),StateFile);
+        try{
+            var info=new FileInfo(path);
+            if(!info.Exists||info.Length>4096)return;
+            using(var reader=XmlReader.Create(path,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit})){
+                var x=XElement.Load(reader);
+                p.App=Clip((string)x.Attribute("app"),16);p.Version=Clip((string)x.Attribute("version"),48);
+                p.Revision=(long)x.Attribute("revision");p.Loading=(bool)x.Attribute("loading");p.Known=true;
+            }
+        }catch(Exception e) when(e is IOException||e is XmlException||e is FormatException||e is OverflowException||e is ArgumentNullException||e is UnauthorizedAccessException){}
+    }
+    void Survey(Dictionary<string,object> connections){
+        if(!Host)return;
+        var seen=connections==null?null:Get("stats/device");
+        var list=new List<Player>{new Player{Id=Id,Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,Version=ownVersion,Revision=ownRevision}};
+        foreach(var peer in Peers){
+            var p=new Player{Id=peer.Key,Name=peer.Value,Editor=IsEditor(peer.Key)};
+            ReadState(p);
+            if(connections==null){
+                var before=Roster.FirstOrDefault(old=>old.Id==p.Id);
+                if(before!=null){p.Online=before.Online;p.Link=before.Link;p.Seen=before.Seen;p.Percent=before.Percent;}
+            }else{
+                if(connections.TryGetValue(p.Id,out var item)&&item is Dictionary<string,object> link&&(bool)link["connected"]){
+                    p.Online=true;
+                    p.Link=((string)link["type"]).StartsWith("relay")?"через посредника":(bool)link["isLocal"]?"домашняя сеть":"напрямую";
+                    if(p.Loading)p.Percent=Convert.ToDouble(Get("db/completion?folder="+Folder+"&device="+p.Id)["completion"]);
+                }
+                if(seen.TryGetValue(p.Id,out var row)&&DateTime.TryParse((string)((Dictionary<string,object>)row)["lastSeen"],CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal,out var when)&&when.Year>2000)p.Seen=when;
+            }
+            list.Add(p);
         }
-        foreach(string peer in Peers.Keys){
-            string id=Host?peer:Id;
-            Add(BadgeId(id),Badge(id),Host,peer);
-            string grant=Host?(IsEditor(id)?grants[id]:null):Grant;
-            if(Guid.TryParseExact(grant,"N",out _))Add("bd-push-"+grant,Upload(grant),!Host,peer);
-        }
+        Roster=list.ToArray();
     }
     public string Pending{
         get{
@@ -155,58 +221,65 @@ sealed partial class Station {
         }
     }
     public void AcceptUpload(string id){
-        if(!Host||Running||!IsEditor(id))throw new InvalidOperationException("Нет права публикации");
+        if(!Host||!IsEditor(id))throw new InvalidOperationException("Нет права публикации");
         var dir=Upload(grants[id]);var input=Path.Combine(dir,UploadManifest);
         if(new FileInfo(input).Length>16777216)throw new IOException("Слишком большой список файлов");
         var draft=XElement.Load(input);
         string request=(string)draft.Attribute("submission");
         if(!Guid.TryParseExact(request,"N",out _)||(string)draft.Attribute("grant")!=grants[id])throw new IOException("Загрузка не соответствует роли");
         if(receipts.TryGetValue(id,out var prior)&&prior==request)return;
-        var files=draft.Elements("file").ToArray();
-        string next=Cache+".next";Clean(next);
-        Directory.CreateDirectory(Path.Combine(next,".stfolder"));
-        int i=0;
-        foreach(var f in files){
-            var name=(string)f.Attribute("name");
-            string dest=Safe(next,name),source=Safe(dir,name);
-            if(name.StartsWith(".")||name.Equals(Manifest,StringComparison.OrdinalIgnoreCase)||name.Equals(UploadManifest,StringComparison.OrdinalIgnoreCase))throw new IOException("Недопустимый файл");
-            var check=new FileInfo(source);
-            if((check.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая ссылка");
-            for(DirectoryInfo parent=check.Directory;parent!=null&&!parent.FullName.Equals(Path.GetFullPath(dir),StringComparison.OrdinalIgnoreCase);parent=parent.Parent)
-                if((parent.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая папка");
-            Directory.CreateDirectory(Path.GetDirectoryName(dest));
-            Report($"Приём от {Peers[id]}   {++i} / {files.Length}");
-            File.Copy(source,dest);
-            if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash"))throw new IOException("Получен неполный файл "+name);
-        }
-        RequireGame(next);
-        var doc=new XElement("release",new XAttribute("revision",NextRevision()),new XAttribute("version",Version(draft)),
-            new XAttribute("source",id),new XAttribute("submission",request),new XElement("notes",Notes(draft)),files);
-        Sign(doc).Save(Path.Combine(next,Manifest));Swap(Cache);
-        receipts[id]=request;Save();WriteProfiles();
+        refused.Add(request);
+        // The upload must not change while it is being checked.
+        held.Add(dir);Sync();
+        try{
+            var files=draft.Elements("file").ToArray();
+            string next=Cache+".next";Clean(next);
+            Directory.CreateDirectory(Path.Combine(next,".stfolder"));
+            int i=0;
+            foreach(var f in files){
+                var name=(string)f.Attribute("name");
+                string dest=Safe(next,name),source=Safe(dir,name);
+                if(name.StartsWith(".")||name.Equals(Manifest,StringComparison.OrdinalIgnoreCase)||name.Equals(UploadManifest,StringComparison.OrdinalIgnoreCase))throw new IOException("Недопустимый файл");
+                var check=new FileInfo(source);
+                if((check.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая ссылка");
+                for(DirectoryInfo parent=check.Directory;parent!=null&&!parent.FullName.Equals(Path.GetFullPath(dir),StringComparison.OrdinalIgnoreCase);parent=parent.Parent)
+                    if((parent.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая папка");
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                Report($"Приём от {Peers[id]}   {++i} / {files.Length}");
+                File.Copy(source,dest);
+                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash"))throw new IOException("Получен неполный файл "+name);
+            }
+            RequireGame(next);
+            var doc=new XElement("release",new XAttribute("revision",NextRevision()),new XAttribute("version",Version(draft)),
+                new XAttribute("source",id),new XAttribute("submission",request),new XElement("notes",Notes(draft)),files);
+            Sign(doc).Save(Path.Combine(next,Manifest));Replace(Cache);
+            receipts[id]=request;Save();WriteProfiles();
+        }finally{held.Remove(dir);Sync();}
     }
     long NextRevision()=>Math.Max(DateTime.UtcNow.Ticks,Revision(Read(Cache))+1);
     // Inspect only channels in the local access list. Uploaded files cannot change the list.
     public string Poll(){
+        Events();
         var connections=(Dictionary<string,object>)Get("system/connections")["connections"];
-        var onlineNow=new Dictionary<string,string>();bool connected=false;
-        foreach(var peer in Peers.Keys){
-            bool online=connections.TryGetValue(peer,out var obj)&&(bool)((Dictionary<string,object>)obj)["connected"];
-            connected|=online;onlineNow[peer]=online?"В сети":"Не в сети";
-        }
-        Presence=onlineNow;Linked=connected;
+        bool connected=Peers.Keys.Any(peer=>connections.TryGetValue(peer,out var obj)&&(bool)((Dictionary<string,object>)obj)["connected"]);
+        if(connected)Seek(30);
+        else if(Linked)Seek(15);
+        Linked=connected;
         if(Host){
+            Survey(connections);
             foreach(var p in grants){
                 var path=Path.Combine(Upload(p.Value),UploadManifest);
                 if(!File.Exists(path)||new FileInfo(path).Length>16777216)continue;
                 var stat=Get("db/status?folder=bd-push-"+p.Value);
                 if((string)stat["state"]!="idle"||Convert.ToInt64(stat["needTotalItems"])!=0||Convert.ToInt64(stat["errors"])!=0)continue;
                 string req=(string)XElement.Load(path).Attribute("submission");
-                if(!receipts.TryGetValue(p.Key,out var last)||last!=req)return p.Key;
+                if(!refused.Contains(req)&&(!receipts.TryGetValue(p.Key,out var last)||last!=req))return p.Key;
             }
+            if(grants.Count>0&&DateTime.UtcNow>writtenAt.AddSeconds(8)&&teamKey!=TeamKey())WriteProfiles();
         }else{
+            if(!connected&&Watchdog&&DateTime.UtcNow>nextSearch)Search();
             string old=Grant;LoadBadge();
-            if(old!=Grant)return "reload";
+            if(old!=Grant){Sync();return "access";}
             if(Download){
                 if(Status(out string message,out double pct)){
                     var local=Read(Cache);

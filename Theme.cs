@@ -5,7 +5,7 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 namespace BigDig {
 static class Art {
-    internal static readonly Color Bg=C(0x12161a),Well=C(0x151a1f),Card=C(0x20262c),Edge=C(0x363e45),Light=C(0xf4f3ed),Dim=C(0xabb5bd),Amber=C(0xffbb46);
+    internal static readonly Color Bg=C(0x12161a),Well=C(0x151a1f),Card=C(0x20262c),Edge=C(0x363e45),Light=C(0xf4f3ed),Dim=C(0xabb5bd),Amber=C(0xffbb46),Green=C(0x86cf86);
     public static Color C(int rgb)=>Color.FromArgb(255,Color.FromArgb(rgb));
     public static GraphicsPath Round(Rectangle r,int n){
         var p=new GraphicsPath();int d=n*2;

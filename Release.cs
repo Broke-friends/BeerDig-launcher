@@ -2,12 +2,20 @@
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Collections.Generic;
 using System.Xml.Linq;
 
+[assembly:AssemblyTitle("BigDig")]
+[assembly:AssemblyVersion(BigDig.Station.AppVersion)]
+[assembly:AssemblyFileVersion(BigDig.Station.AppVersion)]
+
 namespace BigDig {
 sealed partial class Station : IDisposable {
+    public const string AppVersion="0.3.0";
     public readonly bool Host;
     public readonly string Root, Engine, Cache, Game;
     public string Id, Pin, Publisher;
@@ -32,7 +40,7 @@ sealed partial class Station : IDisposable {
         Root=Path.GetFullPath(root);Host=host;Engine=engine;
         Cache=PathIn("Transfer"); Game=PathIn("Game");
         Directory.CreateDirectory(Root);
-        Recover(Host?Cache:Game);
+        Recover(Cache);Recover(Game);
         Directory.CreateDirectory(Path.Combine(Cache,".stfolder"));
         if(host){
             string key=PathIn("private.xml");
@@ -61,6 +69,18 @@ sealed partial class Station : IDisposable {
         catch{Recover(target);throw;}
         try{Clean(old);}catch(IOException){}catch(UnauthorizedAccessException){}
     }
+    // Swaps a shared folder while the participants stay connected. Only this folder is paused for a moment.
+    void Replace(string target){
+        held.Add(target);
+        try{
+            Sync();
+            for(int attempt=0;;attempt++){
+                // The engine may still be closing the last file it was sending.
+                try{Swap(target);break;}
+                catch(Exception e) when(attempt<40&&(e is IOException||e is UnauthorizedAccessException)){Thread.Sleep(250);}
+            }
+        }finally{held.Remove(target);Sync();}
+    }
     static IEnumerable<string> Walk(string dir){
         if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException("Ссылка в сборке "+dir);
         foreach(string f in Directory.GetFiles(dir)){
@@ -82,7 +102,7 @@ sealed partial class Station : IDisposable {
             if(!File.Exists(Path.Combine(dir,f)))throw new IOException("Нужна папка готовой игры. Отсутствует "+f);
     }
     public void Publish(string source,string version,string notes){
-        if(!CanPublish||Running)throw new InvalidOperationException("Нет права публикации");
+        if(!CanPublish)throw new InvalidOperationException("Нет права публикации");
         source=Path.GetFullPath(source).TrimEnd('\\')+"\\";
         if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Выбери отдельную папку билда");
         RequireGame(source);
@@ -108,7 +128,7 @@ sealed partial class Station : IDisposable {
             doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
             doc.Save(Path.Combine(next,UploadManifest));
         }
-        Swap(target);
+        Replace(target);
         if(Host)WriteProfiles();
     }
     XElement Sign(XElement doc){
@@ -137,8 +157,9 @@ sealed partial class Station : IDisposable {
         return doc;
     }
     public void Apply(){
-        if(Host||Running)throw new InvalidOperationException();
-        if(System.Diagnostics.Process.GetProcessesByName("BigDig").Length!=0)throw new IOException("Закрой BigDig перед установкой");
+        // The received files must not change while they are being copied.
+        if(!Host)SetDownload(false);
+        if(Process.GetProcessesByName("BigDig").Any(IsInstalledGame))throw new IOException("Закрой BigDig перед установкой");
         XElement doc=Read(Cache),previous=Read(Game);
         if(doc==null)throw new IOException("Сборка ещё не получена");
         if(previous!=null&&(long)previous.Attribute("revision")>(long)doc.Attribute("revision"))throw new IOException("Получена устаревшая версия");
@@ -156,6 +177,11 @@ sealed partial class Station : IDisposable {
         RequireGame(next);
         File.Copy(Path.Combine(Cache,Manifest),Path.Combine(next,Manifest));
         Swap(Game);
+        Inspect();Survey(null);
+    }
+    bool IsInstalledGame(Process process){
+        try{return process.MainModule.FileName.StartsWith(Game+"\\",StringComparison.OrdinalIgnoreCase);}
+        catch(Exception e) when(e is System.ComponentModel.Win32Exception||e is InvalidOperationException){return true;}
     }
 }
 }

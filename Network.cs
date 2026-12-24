@@ -3,26 +3,48 @@ using System.IO;
 using System.Linq;
 using System.Xml.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Diagnostics;
 using System.Threading;
-using System.Web.Script.Serialization;
+using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
 
 namespace BigDig {
+// The engine starts once and keeps its connections until the window closes. Installing, publishing and
+// team changes are applied to the running engine: every restart would cost the players several minutes.
 sealed partial class Station {
     const string Folder="bigdig-test";
-    string home, config, api, token;
+    string home, config, api, token, session="";
     Process proc;
+    Leash leash;
+    int listen, lastEvent;
     public bool Running {get {return proc!=null&&!proc.HasExited;}}
-    public bool Local=false;
+    public bool Local=false, RelayOnly=false; // for the network tests
     public int Port=0, Limit;
+    public int Drops, Heals;
+    public bool Watchdog=true;
     public Dictionary<string,int> Loopback = new Dictionary<string,int>();
+    readonly Dictionary<string,string> sessions=new Dictionary<string,string>();
+    readonly HashSet<string> held=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    static readonly JavaScriptSerializer Json=new JavaScriptSerializer{MaxJsonLength=int.MaxValue};
+
+    sealed class Share {
+        public string Id,Label,Path;
+        public bool Send,Paused;
+        public int Rescan,Delay;
+        public string[] Peers;
+        public string Type=>Send?"sendonly":"receiveonly";
+    }
     static int AvailablePort(){
         var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
         int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();return port;
+    }
+    static bool Free(int port){
+        if(port<1024||port>65535)return false;
+        try{var probe=new TcpListener(IPAddress.Any,port);probe.Start();probe.Stop();return true;}catch(SocketException){return false;}
     }
     Process Execute(string verb){
         var info=new ProcessStartInfo(Engine,verb+" --home=\""+home+"\""){
@@ -47,7 +69,7 @@ sealed partial class Station {
         if(File.Exists(PathIn("settings.xml"))){
             var x=XElement.Load(PathIn("settings.xml"));
             if(!Host){Pin=(string)x.Attribute("pin");Publisher=(string)x.Attribute("host");}
-            Limit=(int)x.Attribute("limit");
+            Limit=(int)x.Attribute("limit");listen=(int?)x.Attribute("port")??0;
             foreach(var p in x.Elements("peer")){
                 string id=(string)p.Attribute("id");
                 if(!Host&&id!=Publisher)continue;
@@ -59,11 +81,37 @@ sealed partial class Station {
             }
         }
         Download=!Host&&File.Exists(PathIn("downloading"));
-        LoadBadge();
+        LoadBadge();Inspect();Survey(null);
+    }
+    // The wanted state. The startup file and the live settings are both written from this list.
+    List<Share> Shares(){
+        var list=new List<Share>();
+        void Add(string id,string label,string path,bool send,int rescan,int delay,bool paused,params string[] peers){
+            Directory.CreateDirectory(Path.Combine(path,".stfolder"));
+            list.Add(new Share{Id=id,Label=label,Path=path,Send=send,Rescan=rescan,Delay=delay,Paused=paused||held.Contains(path),Peers=peers});
+        }
+        Add(Folder,"BigDig",Cache,Host,300,2,!Host&&!Download,Peers.Keys.ToArray());
+        foreach(string peer in Peers.Keys){
+            string id=Host?peer:Id;
+            Add(BadgeId(id),BadgeId(id),Badge(id),Host,60,1,false,peer);
+            string state=Host?StateOf(id):PathIn("State");
+            Directory.CreateDirectory(state);
+            // A player may only send one small file with the installed version.
+            if(Host&&!File.Exists(Path.Combine(state,".stignore")))File.WriteAllText(Path.Combine(state,".stignore"),"!/"+StateFile+"\n*\n");
+            Add(StateId(id),StateId(id),state,!Host,60,1,false,peer);
+            string grant=Host?(IsEditor(id)?grants[id]:null):Grant;
+            if(Guid.TryParseExact(grant,"N",out _))Add("bd-push-"+grant,"bd-push-"+grant,Upload(grant),!Host,60,1,false,peer);
+        }
+        return list;
+    }
+    string[] Addresses(string id){
+        if(Local)return new[]{"tcp://127.0.0.1:"+Loopback[id]};
+        return Host||RelayOnly?new[]{"dynamic"}:new[]{"dynamic","tcp://127.0.0.1:22000"};
     }
     public void Start(){
         if(Running)return;
         if(Host)WriteProfiles();
+        Inspect();
         if(Peers.Count==0)return;
         XElement x=XElement.Load(config),def=x.Element("defaults"),opt=x.Element("options"),gui=x.Element("gui");
         string addr="127.0.0.1:"+AvailablePort();
@@ -71,76 +119,149 @@ sealed partial class Station {
         gui.SetElementValue("address",addr);
         x.Elements("folder").Remove();
         x.Elements("device").Where(e=>(string)e.Attribute("id")!=Id).Remove();
-        var folder=new XElement(def.Element("folder"));
-        folder.SetAttributeValue("id",Folder);folder.SetAttributeValue("path",Cache);
-        folder.SetAttributeValue("type",Host?"sendonly":"receiveonly");
-        folder.SetAttributeValue("label","BigDig");folder.SetAttributeValue("rescanIntervalS","300");
-        folder.SetAttributeValue("fsWatcherDelayS","2");
-        folder.Elements("device").Remove();
-        foreach(string id in Peers.Keys.Concat(new[]{Id})){
-            folder.Add(new XElement("device",new XAttribute("id",id)));
-            if(id==Id)continue;
+        // A new name on every start lets the other side notice that this process is new.
+        session="BigDig "+AppVersion+" #"+Guid.NewGuid().ToString("N").Substring(0,8);
+        x.Element("device").SetAttributeValue("name",session);
+        foreach(string id in Peers.Keys){
             var device=new XElement(def.Element("device"));
             device.SetAttributeValue("id",id);device.SetAttributeValue("name",Peers[id]);
-            device.SetElementValue("address",Local?"tcp://127.0.0.1:"+Loopback[id]:"dynamic");
-            if(!Local&&!Host)device.Add(new XElement("address","tcp://127.0.0.1:22000"));
+            device.Elements("address").Remove();
+            device.AddFirst(Addresses(id).Select(a=>new XElement("address",a)));
             x.Add(device);
         }
-        x.AddFirst(folder);
-        AddShares(x,def,folder);
+        foreach(var share in Shares()){
+            var f=new XElement(def.Element("folder"));
+            f.SetAttributeValue("id",share.Id);f.SetAttributeValue("label",share.Label);f.SetAttributeValue("path",share.Path);
+            f.SetAttributeValue("type",share.Type);f.SetAttributeValue("rescanIntervalS",share.Rescan);f.SetAttributeValue("fsWatcherDelayS",share.Delay);
+            f.SetElementValue("paused",share.Paused?"true":"false");
+            f.Elements("device").Remove();
+            f.Add(share.Peers.Concat(new[]{Id}).Select(p=>new XElement("device",new XAttribute("id",p))));
+            x.AddFirst(f);
+        }
         opt.SetElementValue("urAccepted","-1");opt.SetElementValue("autoUpgradeIntervalH","0");
         opt.SetElementValue("maxSendKbps",Limit);
         opt.SetElementValue("natEnabled","false");
         foreach(string field in new[]{"localAnnounceEnabled","globalAnnounceEnabled","relaysEnabled"})opt.SetElementValue(field,Local?"false":"true");
         opt.Elements("listenAddress").Remove();
-        if(Local||Host)opt.Add(new XElement("listenAddress",Local?"tcp://127.0.0.1:"+Port:"default"));
+        if(RelayOnly){
+            opt.SetElementValue("localAnnounceEnabled","false");opt.SetElementValue("announceLANAddresses","false");
+            opt.Add(new XElement("listenAddress","dynamic+https://relays.syncthing.net/endpoint"));
+        }else if(Local||Host)opt.Add(new XElement("listenAddress",Local?"tcp://127.0.0.1:"+Port:"default"));
         else{
-            opt.Add(new XElement("listenAddress","tcp://0.0.0.0:0"),new XElement("listenAddress","quic://0.0.0.0:0"),
+            // A constant port keeps the addresses known to the administrator valid after a restart.
+            if(!Free(listen)){listen=AvailablePort();Save();}
+            opt.Add(new XElement("listenAddress","tcp://0.0.0.0:"+listen),new XElement("listenAddress","quic://0.0.0.0:"+listen),
                 new XElement("listenAddress","dynamic+https://relays.syncthing.net/endpoint"));
         }
         x.Save(config);
+        sessions.Clear();lastEvent=0;Seek(30);
         proc=Execute("serve --no-browser --no-restart --no-upgrade --log-file=transport.log");
+        if(leash==null)leash=new Leash();
+        leash.Hold(proc);
         for(int i=0;i<100&&Running;i++){
-            try{Request("system/ping");return;}catch(WebException){Thread.Sleep(120);}
+            try{Request("system/ping");Events();return;}catch(WebException){Thread.Sleep(120);}
         }
         Stop();throw new IOException("Не запустилась сеть. Проверь transport.log и ID участников.");
     }
-    string Request(string endpoint,bool post=false){
+    string Request(string endpoint,string body=null,string method="POST",int timeout=1500){
         var req=(HttpWebRequest)WebRequest.Create(api+endpoint);req.Proxy=null;
-        req.Timeout=1500;req.ReadWriteTimeout=2000;req.Headers["X-API-Key"]=token;
-        if(post){req.Method="POST";req.ContentLength=0;}
+        req.Timeout=timeout;req.ReadWriteTimeout=timeout+500;req.Headers["X-API-Key"]=token;req.ServicePoint.Expect100Continue=false;
+        if(body!=null){
+            var bytes=Encoding.UTF8.GetBytes(body);
+            req.Method=method;req.ContentLength=bytes.Length;
+            if(bytes.Length>0){req.ContentType="application/json";using(var output=req.GetRequestStream())output.Write(bytes,0,bytes.Length);}
+        }
         using(var response=req.GetResponse())using(var stream=new StreamReader(response.GetResponseStream()))return stream.ReadToEnd();
     }
-    Dictionary<string,object> Get(string path){return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Request(path));}
-    public void Repair(){if(!Host&&Running)Request("db/revert?folder="+Folder,true);}
+    Dictionary<string,object> Get(string path){return Json.Deserialize<Dictionary<string,object>>(Request(path));}
+    static IEnumerable<Dictionary<string,object>> Items(object list){return ((IEnumerable)list??new object[0]).Cast<Dictionary<string,object>>();}
+
+    // Hands the current list of folders and participants to the running engine without breaking connections.
+    void Sync(){
+        if(!Running)return;
+        var cfg=Get("config");var defaults=(Dictionary<string,object>)cfg["defaults"];
+        var folders=Items(cfg["folders"]).ToDictionary(f=>(string)f["id"]);
+        var devices=Items(cfg["devices"]).ToDictionary(d=>(string)d["deviceID"]);
+        cfg["folders"]=Shares().Select(share=>{
+            if(!folders.TryGetValue(share.Id,out var f))f=new Dictionary<string,object>((Dictionary<string,object>)defaults["folder"]);
+            f["id"]=share.Id;f["label"]=share.Label;f["path"]=share.Path;f["type"]=share.Type;
+            f["paused"]=share.Paused;f["rescanIntervalS"]=share.Rescan;f["fsWatcherDelayS"]=share.Delay;
+            f["devices"]=share.Peers.Concat(new[]{Id}).Select(p=>new Dictionary<string,object>{{"deviceID",p},{"introducedBy",""},{"encryptionPassword",""}}).ToArray();
+            return f;
+        }).ToArray();
+        cfg["devices"]=new[]{devices[Id]}.Concat(Peers.Select(p=>{
+            if(!devices.TryGetValue(p.Key,out var d))d=new Dictionary<string,object>((Dictionary<string,object>)defaults["device"]);
+            d["deviceID"]=p.Key;d["name"]=p.Value;d["addresses"]=Addresses(p.Key);d["paused"]=false;
+            return d;
+        })).ToArray();
+        Request("config",Json.Serialize(cfg),"PUT",60000);
+    }
+    // A player who restarts behind a relay or a VPN may leave a dead connection here. Syncthing keeps it for
+    // up to 7.5 minutes and refuses to talk over the new one. The name of the new process gives it away.
+    void Events(){
+        foreach(var e in Json.Deserialize<Dictionary<string,object>[]>(Request("events?events=DeviceConnected,DeviceDisconnected&timeout=0&since="+lastEvent))){
+            lastEvent=Math.Max(lastEvent,Convert.ToInt32(e["id"]));
+            var data=(Dictionary<string,object>)e["data"];string peer=(string)data["id"];
+            if((string)e["type"]=="DeviceDisconnected"){sessions.Remove(peer);Drops++;continue;}
+            string name=data.TryGetValue("deviceName",out var value)?(string)value:"";
+            if(sessions.TryGetValue(peer,out var known)&&known!=name&&Watchdog&&Peers.ContainsKey(peer)){sessions.Remove(peer);Heals++;Redial(peer);}
+            else sessions[peer]=name;
+        }
+    }
+    void Redial(string peer){
+        Request("system/pause?device="+peer,"");Thread.Sleep(400);
+        Request("system/resume?device="+peer,"");
+    }
+    DateTime nextSearch=DateTime.MaxValue, lost=DateTime.UtcNow;
+    int searchDelay;
+    void Seek(int seconds){searchDelay=seconds;lost=DateTime.UtcNow;nextSearch=lost.AddSeconds(seconds);}
+    public TimeSpan Waiting=>Linked?TimeSpan.Zero:DateTime.UtcNow-lost;
+    // Syncthing remembers found addresses for five minutes even when nobody answers there. Ask again.
+    void Search(){
+        searchDelay=Math.Min(300,searchDelay*2);nextSearch=DateTime.UtcNow.AddSeconds(searchDelay);
+        if(Local)return;
+        try{Request("config/options","{\"globalAnnounceEnabled\":false}","PATCH",15000);}
+        finally{Request("config/options","{\"globalAnnounceEnabled\":true}","PATCH",15000);}
+        foreach(string peer in Peers.Keys)Redial(peer);
+    }
+    public void Repair(){if(!Host&&Running)Request("db/revert?folder="+Folder,"");}
     public long Received(){return Convert.ToInt64(Get("system/connections")["total"] is Dictionary<string,object> d?d["inBytesTotal"]:0);}
-    public bool Status(out string message,out double percent){
+    bool Status(out string message,out double percent){
         var stat=Get("db/status?folder="+Folder);
         long total=Convert.ToInt64(stat["globalBytes"]),left=Convert.ToInt64(stat["needBytes"]);
         bool ready=(string)stat["state"]=="idle"&&Convert.ToInt64(stat["needTotalItems"])==0&&Convert.ToInt64(stat["errors"])==0&&total>0;
-        percent=total==0?0:100*(1-(double)left/total);
-        var connections=(Dictionary<string,object>)Get("system/connections")["connections"];
-        var lines=new List<string>();
-        foreach(var p in Peers){
-            object obj;
-            bool online=connections.TryGetValue(p.Key,out obj)&&(bool)((Dictionary<string,object>)obj)["connected"];
-            string s=online?"в сети":"нет связи";
-            if(online&&Host)s=Convert.ToDouble(Get("db/completion?folder="+Folder+"&device="+p.Key)["completion"]).ToString("0.#")+"%";
-            lines.Add(p.Value+"   "+s);
-        }
-        message=string.Join(Environment.NewLine,lines);
-        if(!Host)message=string.Format("{0:0.#}%   ·   осталось {1:0.0} МБ",percent,left/1048576d);
+        percent=total==0||ready?0:100*(1-(double)left/total);
+        message=ready||total==0?"Получаем список файлов…":string.Format("{0:0.#}%   ·   осталось {1:0.0} МБ",percent,left/1048576d);
         if(Convert.ToInt64(stat["errors"])>0)message="Ошибка синхронизации, см. transport.log";
         return ready;
     }
     public void Stop(){
         if(proc==null)return;
         if(Running){
-            try{Request("system/shutdown",true);}catch(WebException){}
+            try{Request("system/shutdown","");}catch(WebException){}
             if(!proc.WaitForExit(12000))throw new IOException("Сеть ещё завершает запись. Повтори через несколько секунд.");
         }
-        proc.Dispose();proc=null;
+        proc.Dispose();proc=null;Linked=false;
     }
-    public void Dispose(){Stop();}
+    // For the network test: the process disappears without a goodbye.
+    internal void Crash(){leash.Dispose();leash=null;proc.WaitForExit(5000);proc.Dispose();proc=null;}
+    public void Dispose(){Stop();if(leash!=null){leash.Dispose();leash=null;}}
+}
+// The engine must not outlive a launcher that was closed through the Task Manager. An orphan keeps the
+// profile locked, and the next start would fail.
+sealed class Leash:IDisposable {
+    [StructLayout(LayoutKind.Sequential)]struct Basic {public long A,B;public uint Flags;public UIntPtr C,D;public uint E;public UIntPtr F;public uint G,H;}
+    [StructLayout(LayoutKind.Sequential)]struct Limits {public Basic Info;public ulong I1,I2,I3,I4,I5,I6;public UIntPtr M1,M2,M3,M4;}
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern IntPtr CreateJobObject(IntPtr security,string name);
+    [DllImport("kernel32.dll")]static extern bool SetInformationJobObject(IntPtr job,int kind,ref Limits info,int size);
+    [DllImport("kernel32.dll")]static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);
+    IntPtr job=CreateJobObject(IntPtr.Zero,null);
+    public Leash(){
+        var limits=new Limits();limits.Info.Flags=0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(Limits)));
+    }
+    public void Hold(Process process){AssignProcessToJobObject(job,process.Handle);}
+    public void Dispose(){if(job!=IntPtr.Zero)CloseHandle(job);job=IntPtr.Zero;}
 }
 }
