@@ -66,7 +66,7 @@ jobs:
           $notes = @(
             'If your launcher is 0.3.2 or newer, press **Update** on the Game tab. Otherwise download **BigDigLauncher.zip**, close the launcher and replace `BigDigLauncher.exe` in the folder that contains `Storage`.'
             ''
-            'New players need an archive from the administrator of their team: Profile → Player archive.'
+            'New players: download **BigDigLauncher.zip**, unpack it, start `BigDigLauncher.exe` and paste the key from your invitation.'
             ''
             '## Changes'
             ''

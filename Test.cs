@@ -9,8 +9,9 @@ using System.Threading;
 using System.Windows.Forms;
 using System.IO.Compression;
 using System.Collections.Generic;
+using System.Xml.Linq;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|branches|window|progress|upload|update|ghost|ghost-old|relay|relay-old|github
+// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|relay|relay-old|github|crowd
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -37,10 +38,14 @@ class Check {
             if(mode=="live")Live(engine);
             else if(mode=="branches")Lines(engine);
             else if(mode=="window")Windows(engine);
+            else if(mode=="desk")Desk(engine);
             else if(mode=="progress")Slow(engine);
             else if(mode=="upload")Sending(engine);
             else if(mode=="update")Renew(engine);
+            else if(mode=="access")Access(engine);
+            else if(mode=="terms")Terms(engine);
             else if(mode=="github")GitHub(engine);
+            else if(mode=="crowd")Crowd(engine);
             else if(mode=="full")Full(engine,args[2]);
             else if(mode.StartsWith("ghost"))Ghost(engine,mode=="ghost");
             else if(mode.StartsWith("relay"))Relay(engine,mode=="relay");
@@ -240,6 +245,53 @@ class Check {
             CheckThat(!owner.Running&&!player.Running,"network stopped with the windows");
         }
     }
+    // The whole way of a tester in real windows: a group, a key, the invitation, the name and the end of the access.
+    static void Desk(string engine){
+        Application.EnableVisualStyles();WindowsFormsSynchronizationContext.AutoInstall=false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using(var owner=new Station("a",true,engine){Local=true,Port=34421,Latest="http://127.0.0.1:1/"})
+        using(var player=new Station("b",false,engine){Local=true,Port=34422,Latest="http://127.0.0.1:1/"})
+        using(var other=new Station("c",false,engine){Local=true,Port=34423,Latest="http://127.0.0.1:1/"})
+        using(var boss=new Window(owner,false))using(var guest=new Window(player,false))using(var founder=new Window(other,false)){
+            string copied="";var asked=new List<string>();Window.Quiet=true;Window.Copy=text=>copied=text;Window.Answer=title=>{asked.Add(title);return true;};
+            Game("src",new byte[1000000]);owner.Publish("src","1.0","");Near(owner,player);
+            foreach(var w in new[]{boss,guest,founder}){w.StartPosition=FormStartPosition.Manual;w.Location=new System.Drawing.Point(-16000,-16000);w.ShowInTaskbar=false;w.Show();}
+            Func<Window,string,ActionKey> find=(w,text)=>w.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled&&b.Visible);
+            Action<Func<bool>,string> until=(done,name)=>WaitFor(()=>{Application.DoEvents();return done();},name,30);
+            Action<Window,string> press=(w,text)=>{until(()=>find(w,text)!=null,"button «"+text+"»");find(w,text).PerformClick();Application.DoEvents();};
+            Func<Window,TextBox[]> fields=w=>w.Controls.OfType<Field>().Select(f=>f.Edit).ToArray();
+            Action<string> choose=text=>boss.Last.Items.Cast<ToolStripItem>().First(i=>i.Text.StartsWith(text)).PerformClick();
+            until(()=>find(guest,"Войти")!=null&&find(founder,"Войти")!=null,"windows are open");
+            CheckThat(find(guest,"Играть")==null&&find(guest,"Команда")==null&&find(guest,"Назад")==null,"without a team the launcher asks for a key");guest.Snapshot("join.png");
+            press(guest,"Войти");CheckThat(!player.KeyWaits,"an empty page does nothing");
+            press(founder,"Создать свою команду");until(()=>!founder.Visible,"the other way: a team of one's own");CheckThat(founder.Founding&&asked.Last()=="Создать новую команду?","the launcher will start again as an administrator");
+            press(boss,"Команда");press(boss,"Команда   ▾");choose("+ Новая группа");
+            fields(boss)[0].Text="Тест, январь";fields(boss)[1].Text="31.13.2099";press(boss,"Создать");until(()=>find(boss,"Создать")!=null,"back on the page");
+            CheckThat(owner.Groups.Length==1,"a wrong date is not accepted");
+            fields(boss)[1].Text="31.01.2099";press(boss,"Создать");until(()=>owner.Groups.Length==2&&fields(boss).Length==1,"the group is created, now the keys");
+            CheckThat(owner.Groups[1].Until==new DateTime(2099,2,1,0,0,0,DateTimeKind.Local).ToUniversalTime(),"the last day counts as a whole");
+            fields(boss)[0].Text="anna@example.com\r\npeter@example.com";press(boss,"Создать");press(boss,"Копировать");boss.Snapshot("keys.png");
+            CheckThat(copied.Contains("BigDigLauncher.zip")&&copied.Contains("BIGDIG")&&copied.Contains("31.01.2099"),"the invitation is copied");
+            fields(guest)[0].Text=copied;fields(guest)[1].Text="Аня";press(guest,"Войти");
+            until(()=>find(guest,"Установить")!=null&&owner.Peers.ContainsValue("Аня"),"the tester has joined");
+            until(()=>find(boss,"Игрок")!=null,"the list of keys shows it by itself");boss.Snapshot("used.png");
+            press(guest,"Установить");until(()=>find(guest,"Играть")!=null,"the game is installed");guest.Snapshot("tester.png");
+            var profile=guest.Controls.OfType<ActionKey>().First(b=>b.Profile);profile.PerformClick();
+            CheckThat(fields(guest)[0].Text=="Аня","the name in the profile");fields(guest)[0].Text="Анна";press(guest,"Сохранить");
+            press(boss,"Назад");until(()=>owner.Peers.ContainsValue("Анна")&&owner.Roster.Any(p=>p.Name=="Анна"&&p.Known),"the owner sees the new name");boss.Snapshot("group.png");
+            press(boss,"Изменить");boss.Snapshot("person.png");press(boss,"Закрыть доступ сейчас");
+            press(guest,"Назад");until(()=>player.Over&&guest.Controls.OfType<ActionKey>().Any(b=>b.Hero&&!b.Enabled),"the access is closed, the game does not start");guest.Snapshot("closed.png");
+            press(boss,"Изменить");fields(boss)[2].Text="";press(boss,"Сохранить");until(()=>find(guest,"Играть")!=null,"and opened again");
+            press(boss,"Изменить");press(boss,"Новый ключ");until(()=>owner.Tickets.Any(t=>t.Free&&t.Old==player.Id)&&copied.Contains(owner.Code(owner.Tickets.Last())),"a key for another computer");
+            boss.Controls.OfType<ActionKey>().First(b=>b.Profile).PerformClick();fields(boss)[0].Text="Саша";press(boss,"Сохранить");until(()=>owner.Name=="Саша"&&boss.Controls.OfType<ActionKey>().First(b=>b.Profile).Text=="Саша","the owner has a name too");
+            press(boss,"Команда");press(boss,"Тест, январь   ▾");boss.Last.Items[0].PerformClick();press(boss,"+ Добавить");CheckThat(fields(boss).Length==2&&find(boss,"Паблишер")!=null,"adding by ID still works");
+            press(boss,"Назад");press(boss,"Команда   ▾");choose("Тест");press(boss,"Настроить");press(boss,"Удалить");until(()=>owner.Groups.Length==1&&owner.Peers.Count==0,"the group is removed");
+            CheckThat(string.Join(",",asked)=="Создать новую команду?,Закрыть доступ?,Создать новый ключ?,Удалить группу?","dialogs: "+string.Join(",",asked));
+            foreach(var w in new[]{guest,boss}){w.Close();until(()=>!w.Visible,"window closed");}
+        }
+        // The same folder starts as an administrator now.
+        using(var team=new Station("c",true,engine))CheckThat(team.Host&&File.Exists(@"c\private.xml"),"a new team in the same folder");
+    }
     // Answers like GitHub: the description of the latest release and its archive.
     sealed class FakeGitHub {
         public string Tag,Url,Digest;public byte[] Zip;
@@ -288,8 +340,10 @@ class Check {
                 guest.StartPosition=FormStartPosition.Manual;guest.Location=new System.Drawing.Point(-16000,-16000);guest.ShowInTaskbar=false;guest.Show();
                 Func<string,ActionKey> find=text=>guest.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled);
                 var quiet=Stopwatch.StartNew();while(quiet.Elapsed.TotalSeconds<5){Application.DoEvents();Thread.Sleep(50);}
-                CheckThat(find("Позже")==null,"no bar while there is nothing new");player.App="0.0.1";
+                Func<int,TextBox> field=i=>guest.Controls.OfType<Field>().ElementAt(i).Edit;
+                CheckThat(find("Позже")==null,"no bar while there is nothing new");field(0).Text="half of a key";field(1).Text="Аня";player.App="0.0.1";
                 WaitFor(()=>{Application.DoEvents();return find("Обновить")!=null&&find("Позже")!=null;},"a version released later appears in the open window",30);guest.Snapshot("bar.png");
+                CheckThat(field(0).Text=="half of a key"&&field(1).Text=="Аня","the typed text stays");
                 Window.LaunchArguments=" --ui-test player";find("Обновить").PerformClick();
                 WaitFor(()=>{Application.DoEvents();return !guest.Visible;},"old launcher closed itself",30);
             }
@@ -318,6 +372,161 @@ class Check {
             WaitFor(()=>{Thread.Sleep(1500);return gap()<18;},"owner sees the progress inside a large file",30);
             CheckThat(owner.Drops+tester.Drops+owner.Heals+tester.Heals==0,"no connection was lost");
             WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"downloaded",60);
+        }
+    }
+    static string Fails(string name,Action act){try{act();}catch(IOException e){Console.WriteLine("OK refused: "+name+"   ("+e.Message+")");return e.Message;}throw new Exception("accepted: "+name);}
+    // The contents of the signed pass next to the installed game.
+    static XElement PassOf(Station s){var x=XElement.Load(Path.Combine(s.Game,"pass.xml"));return XElement.Parse(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)x.Element("data"))));}
+    static void Near(Station owner,params Station[] others){foreach(var s in others){owner.Loopback[s.Id]=s.Port;s.Loopback[owner.Id]=owner.Port;}}
+    static Action<Func<bool>,string> Together(params Station[] stations)=>(done,name)=>WaitFor(()=>{foreach(var s in stations)if(s.Running)s.Poll();return done();},name,35);
+    // Groups of testers, their keys and names.
+    static void Access(string engine){
+        Func<DateTime> clock=()=>DateTime.UtcNow;
+        using(var owner=new Station("a",true,engine){Local=true,Port=34401})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34402})
+        using(var editor=new Station("c",false,engine){Local=true,Port=34403})
+        using(var second=new Station("d",false,engine){Local=true,Port=34404}){
+            var main=new byte[24*1024*1024];new Random(21).NextBytes(main);Game("src",main);
+            var trial=(byte[])main.Clone();trial[9000000]++;Game("trial",trial);
+            Near(owner,tester,editor,second);var all=Together(owner,tester,editor,second);
+            owner.Publish("src","1","");owner.Publish("trial","t1","","closed-test");owner.Start();CheckThat(!owner.Running,"nobody to wait for yet");
+            var trialKey=owner.Find("closed-test").Key;
+
+            Fails("group without a name",()=>owner.SaveGroup(new Group()));
+            Fails("group without branches",()=>owner.SaveGroup(new Group{Name="Тест",Branches=new string[0]}));
+            var group=new Group{Name="Тест, январь",Until=DateTime.UtcNow.AddDays(30),Branches=new[]{trialKey}};owner.SaveGroup(group);
+            Fails("two groups with one name",()=>owner.SaveGroup(new Group{Name="тест, ЯНВАРЬ"}));
+            Fails("no guests",()=>Station.Guests(" \n "));Fails("too many keys",()=>Station.Guests("501"));
+            CheckThat(Station.Guests("25").Length==25&&Station.Guests("anna@example.com\r\n\r\n=Пётр\r\n").SequenceEqual(new[]{"anna@example.com","=Пётр"}),"a list of people or just a number");
+            var keys=owner.Issue(group,new[]{"anna@example.com","=Пётр",""});
+            owner.Start();CheckThat(owner.Running,"the network waits for the first key");
+            string code=owner.Code(keys[0]);
+            CheckThat(code.Length==131&&code==owner.Code(keys[0])&&keys.Select(owner.Code).Distinct().Count()==3,"keys: "+code.Substring(0,14)+"… of "+code.Length+" characters");
+            string table=owner.Table(group);CheckThat(table.Contains(code)&&table.Contains("\"'=Пётр\"")&&table.Split('\n').Length==5,"table for a mail service");
+
+            Fails("empty key",()=>tester.Join("",""));
+            Fails("mistake in a key",()=>tester.Join(code.Substring(0,60)+(code[60]=='A'?'B':'A')+code.Substring(61),""));
+            Fails("half of a key",()=>tester.Join(code.Substring(0,80),""));
+            CheckThat(string.IsNullOrEmpty(tester.Publisher),"nothing is saved after a mistake");
+            tester.Join("> "+owner.Letter(keys[0]).Replace(code,code.Insert(50,"\r\n> ")).ToLowerInvariant()+"Good luck","  Аня ");
+            CheckThat(tester.Publisher==owner.Id&&tester.Pin==owner.Pin&&tester.KeyWaits&&tester.Shown=="Аня","the key is found in the whole letter");
+            tester.Start();
+            all(()=>tester.Name=="Аня"&&!tester.KeyWaits,"joined with a key, no ID was sent");
+            var row=Row(owner,"Аня");
+            CheckThat(row.Id==tester.Id&&row.Place==group.Name&&!row.Editor&&!keys[0].Free&&keys[0].Peer==tester.Id,"owner sees the new player in the group");
+            CheckThat(tester.Roster.Length==0&&!tester.CanPublish&&tester.Place==group.Name,"a tester does not see the team");
+            CheckThat(tester.Master.Offer==null&&tester.Visible.Length==1&&tester.Current.Key==trialKey,"only the branch of the group is offered, and it is chosen");
+            CheckThat(Math.Abs((tester.Until-group.Until).TotalSeconds)<1&&!tester.Over&&!tester.Stale,"end date is known");
+            CheckThat(tester.Valid>clock().AddDays(3)&&tester.Valid<=clock().AddDays(3).AddHours(6),"without a connection the game works for 3 days");
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"first install");tester.Apply();
+            CheckThat(trial.SequenceEqual(File.ReadAllBytes(tester.Game+@"\UnityPlayer.dll"))&&(string)PassOf(tester).Attribute("id")==tester.Id&&PassOf(tester).Attribute("until")!=null&&PassOf(tester).Attribute("valid")!=null,"the pass lies next to the game");
+
+            second.Join(code,"Второй");second.Start();
+            all(()=>second.Rejected,"a used key is not accepted again");
+            CheckThat(owner.Peers.Count==1&&second.Name==null,"a stranger stays outside");
+            var forTeam=owner.Issue(owner.Groups[0],new[]{"Builder"})[0];
+            editor.Join(owner.Code(forTeam),"");editor.Start();
+            all(()=>editor.Name!=null&&!editor.KeyWaits,"a key for the team");
+            CheckThat(editor.Name=="Новый игрок "+forTeam.Number&&editor.Until==DateTime.MaxValue&&editor.Valid==DateTime.MaxValue&&Station.Version(editor.Master.Offer)=="1"&&editor.Branches.Length==2,"the team has all branches and no end: "+editor.Name);
+
+            editor.Rename("аня");all(()=>editor.NameRefused&&editor.Name!="аня","somebody else's name is refused");
+            editor.Rename("Администратор");all(()=>!editor.NameWaits&&editor.NameRefused,"nobody can call themselves the administrator");
+            Fails("invisible characters in a name",()=>editor.Rename("a\u202Eb"));Fails("long name",()=>editor.Rename(new string('a',33)));
+            editor.Rename("Боря");all(()=>editor.Name=="Боря"&&Row(owner,"Боря").Id==editor.Id,"own name");
+            editor.Rename("Борис");all(()=>owner.SeatOf(editor.Id).Was=="Боря","owner sees the previous name");
+            owner.Member(editor.Id,"Борис Б.",true);all(()=>editor.Name=="Борис Б."&&!editor.NameRefused&&editor.CanPublish,"owner corrected the name and gave a role");
+            Fails("two people with one name",()=>owner.Member(editor.Id,"Аня",true));
+            Fails("a tester cannot publish",()=>owner.Member(tester.Id,"Аня",true));
+            owner.Rename("Саша");all(()=>Row(editor,"Саша").Owner&&Row(editor,"Аня").Place==group.Name,"publisher sees the name of the owner and the groups");
+            editor.Join(owner.Code(keys[2]),"");all(()=>editor.KeyRefused&&!editor.KeyWaits,"a key of testers does not take the role away");CheckThat(editor.CanPublish&&keys[2].Free,"the publisher and the key are untouched");
+
+            foreach(var s in new[]{owner,tester,editor})s.Stop();
+            string settings=File.ReadAllText(@"a\settings.xml");
+            using(var again=new Station("a",true,engine)){
+                CheckThat(again.Name=="Саша"&&again.Groups.Length==2&&again.Groups[1].Name==group.Name&&again.Groups[1].Branches.SequenceEqual(group.Branches)&&again.Tickets.Length==4&&again.GroupOf(tester.Id).Key==group.Key&&again.IsEditor(editor.Id),"groups, keys and names after a restart");
+                again.Save();CheckThat(File.ReadAllText(@"a\settings.xml")==settings,"settings are the same after a restart");
+                Fails("a used key cannot be deleted",()=>again.Void(again.Tickets[0]));again.Void(again.Tickets[2]);
+                again.DropGroup(again.Groups[1]);CheckThat(again.Groups.Length==1&&again.Peers.Count==1&&again.Tickets.All(t=>t.Group==""),"a deleted group leaves with its people and keys");
+            }
+            using(var again=new Station("b",false,engine))CheckThat(again.Name=="Аня"&&again.Place==group.Name&&again.Until<DateTime.MaxValue&&again.Shown=="Аня","access of the player after a restart");
+            // The profile is signed: a change is noticed.
+            string file=@"b\Profiles\"+tester.Id+@"\release.xml";var doc=XElement.Load(file);
+            doc.Element("data").Value=Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)doc.Element("data"))).Replace("Аня","Оля")));doc.Save(file);
+            Fails("a changed profile",()=>new Station("b",false,engine).Dispose());
+        }
+    }
+    // The end of the access, days without a connection and another computer. All launchers live in the same moved time.
+    static void Terms(string engine){
+        var shift=TimeSpan.Zero;Func<DateTime> clock=()=>DateTime.UtcNow+shift;
+        using(var owner=new Station("a",true,engine){Local=true,Port=34411,Clock=clock})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34412,Clock=clock})
+        using(var editor=new Station("c",false,engine){Local=true,Port=34413,Clock=clock})
+        using(var second=new Station("d",false,engine){Local=true,Port=34414,Clock=clock}){
+            var trial=new byte[24*1024*1024];new Random(22).NextBytes(trial);Game("trial",trial);Game("src",new byte[1000]);
+            Near(owner,tester,editor,second);var all=Together(owner,tester,editor,second);
+            owner.Publish("src","1","");owner.Publish("trial","t1","","closed-test");string trialKey=owner.Find("closed-test").Key;
+            var group=new Group{Name="Тест, январь",Until=clock().AddDays(30),Branches=new[]{trialKey}};owner.SaveGroup(group);
+            Meet(owner,editor,"Builder");owner.Member(editor.Id,"Builder",true);
+            tester.Join(owner.Code(owner.Issue(group,new[]{""})[0]),"Аня");owner.Start();tester.Start();editor.Start();
+            all(()=>tester.Name=="Аня"&&editor.CanPublish&&editor.Linked,"a tester and a publisher are here");
+            owner.Drops=tester.Drops=editor.Drops=0;
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"first install");tester.Apply();
+            string cached=Path.Combine(tester.Cache,"UnityPlayer.dll");
+            owner.Member(tester.Id,"Аня",false,false,group.Key,clock());
+            all(()=>tester.Over&&Row(owner,"Аня").Ended,"access of one person is closed at once");
+            Fails("download after the end",()=>tester.SetDownload(true));
+            Func<string,bool> shared=key=>XElement.Load(@"a\Transport\config.xml").Elements("folder").Single(f=>(string)f.Attribute("id")=="bd-branch-"+key).Elements("device").Any(d=>(string)d.Attribute("id")==tester.Id);
+            WaitFor(()=>!shared(trialKey),"the owner's network shares nothing with this person",10);
+            trial[100]++;Game("trial",trial);File.WriteAllText(@"trial\pass.xml","somebody's pass");owner.Publish("trial","t2","","closed-test");
+            CheckThat(!File.Exists(Path.Combine(owner.Find("closed-test").Cache,"pass.xml")),"a pass is never a part of a build");
+            all(()=>Station.Version(tester.Offer)=="t2","the news still arrive");Thread.Sleep(3000);
+            CheckThat(File.Exists(cached)&&tester.Current.Playable&&!tester.Current.Closed,"the installed game and the received files stay");
+            owner.Member(tester.Id,"Аня",false,false,group.Key,null);
+            all(()=>!tester.Over&&shared(trialKey),"access is open again");
+            long before=tester.Received();tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"update after the pause");tester.Apply();
+            CheckThat(tester.Received()-before<4*1048576&&trial.SequenceEqual(File.ReadAllBytes(tester.Game+@"\UnityPlayer.dll")),"only the difference is received: "+((tester.Received()-before)/1048576d).ToString("0.0")+" MB");
+            CheckThat(owner.Drops+tester.Drops+editor.Drops+owner.Heals+tester.Heals+editor.Heals==0,"no connection was lost");
+
+            owner.Stop();shift=TimeSpan.FromDays(2);tester.Poll();CheckThat(!tester.Stale,"two days without a connection");
+            shift=TimeSpan.FromDays(4);tester.Poll();CheckThat(tester.Stale&&!tester.Over&&!editor.Stale,"after four days a tester has to go online, the team has not");
+            owner.Start();all(()=>!tester.Stale,"one connection is enough");
+            CheckThat((DateTime)PassOf(tester).Attribute("valid")>clock().AddDays(3),"the pass next to the game is fresh too");
+            shift=TimeSpan.FromDays(31);all(()=>tester.Over&&!editor.Over,"the group has ended by itself");
+            owner.SaveGroup(new Group{Key=group.Key,Name=group.Name,Until=clock().AddDays(7),Days=5,Branches=new[]{trialKey,""}});
+            all(()=>!tester.Over&&tester.Valid>clock().AddDays(5)&&tester.Visible.Length==2&&Station.Version(tester.Master.Offer)=="1","the group is prolonged and gets one more branch");
+            tester.Join(owner.Code(owner.Issue(owner.Groups[0],new[]{""})[0]),"");
+            all(()=>tester.Place==""&&tester.Until==DateTime.MaxValue&&!tester.KeyWaits,"another key moves a player to another group");
+            owner.Member(tester.Id,"Аня",false,false,group.Key,null);all(()=>tester.Place==group.Name,"and the owner moves them back");
+
+            var fresh=owner.Reissue(tester.Id);second.Join(owner.Code(fresh),"");second.Start();
+            all(()=>second.Name=="Аня"&&second.Place==group.Name&&!second.KeyWaits,"a new key moves the player to another computer");
+            CheckThat(!owner.Peers.ContainsKey(tester.Id)&&owner.Peers.Count==2&&owner.Tickets.Count(t=>t.Peer==second.Id)==1&&owner.Tickets.All(t=>t.Peer!=tester.Id),"the old computer has left the list");
+            // A stranger's program could send anything instead of the small report.
+            string report=@"d\State\state.xml";second.Stop();
+            using(var huge=File.Create(report))huge.SetLength(300*1048576L);
+            second.Start();File.Delete(report);using(var huge=File.Create(report))huge.SetLength(300*1048576L);
+            var place=new DirectoryInfo(@"a\States\"+second.Id);
+            WaitFor(()=>{owner.Poll();return place.GetFiles().Any(f=>f.Length>1048576);},"a huge report begins",40);
+            for(int i=0;i<4;i++){owner.Poll();Thread.Sleep(500);}
+            CheckThat(owner.Peers.Count==2,"the owner stops receiving it");second.Stop();
+
+        }
+    }
+    // A list of a hundred people: how long the administrator's launcher needs for its usual work.
+    static void Crowd(string engine){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34431}){
+            Game("src",new byte[1000000]);owner.Publish("src","1","");
+            var group=new Group{Name="Crowd",Until=DateTime.UtcNow.AddDays(30)};owner.SaveGroup(group);
+            var clock=Stopwatch.StartNew();
+            for(int i=0;i<100;i++){string id=owner.Stranger(i);owner.Loopback[id]=34440;owner.Member(id,"Player "+i,false,false,group.Key);}
+            Console.WriteLine("100 people added in "+clock.Elapsed.TotalSeconds.ToString("0.0")+" s");clock.Restart();
+            owner.Issue(group,Station.Guests("100"));owner.Start();Console.WriteLine("network started in "+clock.Elapsed.TotalSeconds.ToString("0.0")+" s");
+            var times=new List<double>();
+            for(int i=0;i<12;i++){clock.Restart();owner.Poll();times.Add(clock.Elapsed.TotalMilliseconds);Thread.Sleep(1000);}
+            Console.WriteLine("questions, ms: "+string.Join(" ",times.Select(t=>t.ToString("0"))));
+            clock.Restart();owner.Member(owner.Stranger(5),"Another name",false);Console.WriteLine("a change of the list: "+clock.Elapsed.TotalSeconds.ToString("0.0")+" s");
+            foreach(var p in Process.GetProcessesByName("syncthing"))using(p)if(p.StartTime>Process.GetCurrentProcess().StartTime)Console.WriteLine("engine "+p.WorkingSet64/1048576+" MB, processor "+p.TotalProcessorTime.TotalSeconds.ToString("0.0")+" s");
+            CheckThat(times.Skip(3).Average()<700,"the launcher stays quick with 100 people");
         }
     }
     // The computer falls asleep, but its connections look alive. The engine is a pair of processes, the child does the work.

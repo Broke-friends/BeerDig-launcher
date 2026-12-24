@@ -17,7 +17,7 @@ sealed class Branch {
     public XElement Offer,Installed;
     public bool Download,Closed,Leaving;
     public double Progress;
-    public string Hint="";
+    public string Hint="",Pass="";
     public bool Main=>Key=="";
     public string Mark=>Path.Combine(Home,"downloading");
     public bool Cached=>File.Exists(Path.Combine(Cache,Station.Manifest));
@@ -50,6 +50,8 @@ sealed partial class Station {
         if(!Regex.IsMatch(text,@"^[\p{L}\p{N}][\p{L}\p{N} ._/#-]{0,39}$"))throw new IOException(L("Название ветки: до 40 знаков, буквы, цифры, пробел и . _ / # -","Branch name: up to 40 characters, letters, digits, space and . _ / # -"));
         return text;
     }
+    // A tester may have access to a feature branch only. Then the main one stays out of sight.
+    public Branch[] Visible=>Branches.Where(b=>Host||!b.Main||b.Offer!=null||b.Stored||Branches.Length==1).ToArray();
     public Branch Find(string name)=>Branches.FirstOrDefault(b=>b.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
     static Branch[] Sorted(IEnumerable<Branch> list)=>list.OrderBy(b=>!b.Main).ThenBy(b=>b.Closed).ThenBy(b=>b.Name,StringComparer.OrdinalIgnoreCase).ToArray();
     // A build is signed for one branch and is not accepted in another one.
@@ -81,7 +83,9 @@ sealed partial class Station {
         string Shared()=>string.Join(" ",Branches.Where(IsShared).Select(b=>b.Key));
         string before=Shared();
         var known=Branches.Where(b=>!b.Main).ToDictionary(b=>b.Key);var list=new List<Branch>{Master};
-        Master.Offer=profile.Element("offer");Branching=(string)profile.Attribute("branches")=="1";
+        Master.Offer=profile.Element("offer");Master.Closed=Master.Offer==null&&Master.Installed!=null&&profile.Element("branch")!=null;
+        if(Master.Closed&&Master.Download){Master.Download=false;File.Delete(Master.Mark);}
+        Branching=(string)profile.Attribute("branches")=="1";
         foreach(var e in profile.Elements("branch")){
             string key=(string)e.Attribute("key");
             if(!ValidKey(key))continue;
@@ -97,6 +101,7 @@ sealed partial class Station {
         Branches=Sorted(list);
         if(wanted!=null){Current=Branches.FirstOrDefault(b=>b.Key==wanted)??Current;wanted=null;}
         if(!Branches.Contains(Current))Select(Master);
+        if(!Visible.Contains(Current)&&Visible.FirstOrDefault(b=>b.Offer!=null) is Branch only)Select(only);
         return before!=Shared();
     }
     // Deletes what is left of the closed branches. An installed game stays.
@@ -123,6 +128,7 @@ sealed partial class Station {
     public void SetDownload(Branch b,bool enable){
         if(Host)throw new InvalidOperationException();
         if(enable){
+            if(Over)throw new IOException(L("Срок доступа закончился","Your access has ended"));
             if(!b.Cached&&!b.Download)RequireSpace(Size(b.Offer));
             Directory.CreateDirectory(b.Home);
             if(!b.Main)Write(Path.Combine(b.Home,"name.txt"),b.Name);
@@ -159,6 +165,7 @@ sealed partial class Station {
         if(!Host||b.Main)throw new InvalidOperationException();
         RequireClosedGame(b);
         Branches=Branches.Where(x=>x!=b).ToArray();
+        foreach(var g in Groups)g.Branches=g.Branches.Where(key=>key!=b.Key).ToArray();
         if(Current==b)Select(Master);
         Save();Survey(null);WriteProfiles();Sync();
         CleanSoon(b.Home);

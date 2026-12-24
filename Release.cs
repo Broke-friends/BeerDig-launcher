@@ -15,12 +15,12 @@ using System.Xml.Linq;
 
 namespace BigDig {
 sealed partial class Station : IDisposable {
-    public const string AppVersion="0.4.0";
+    public const string AppVersion="0.5.0";
     public readonly bool Host;
     public readonly string Root, Engine;
     public string Id, Pin, Publisher;
     public Action<string> Report = delegate {};
-    public readonly Dictionary<string,string> Peers = new Dictionary<string,string>();
+    public volatile Dictionary<string,string> Peers = new Dictionary<string,string>(); // replaced as a whole when the list changes
     public string Invite { get {return Id+"."+Pin;} }
     public const string Manifest = "release.xml";
     string PathIn(string file){return Path.Combine(Root,file);}
@@ -121,6 +121,7 @@ sealed partial class Station : IDisposable {
         int i=0;
         foreach(string file in files){
             string rel=file.Substring(source.Length);
+            if(rel==PassFile)continue;
             if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException(L("Лишний файл ","Unexpected file ")+rel);
             string dest=Safe(next,rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -148,7 +149,10 @@ sealed partial class Station : IDisposable {
         string path=Path.Combine(dir,Manifest);
         if(!File.Exists(path))return null;
         if(new FileInfo(path).Length>16777216)throw new IOException(L("Слишком большой манифест","The file list is too large"));
-        var signed=XElement.Load(path);
+        return Open(XElement.Load(path));
+    }
+    // Returns the contents only if they are signed by the administrator of this team.
+    XElement Open(XElement signed){
         string key=(string)signed.Element("public");
         if(Fingerprint(key)!=Pin)throw new IOException(L("Другой издатель. Проверь код приглашения.","Another publisher. Check the invitation."));
         var data=Convert.FromBase64String((string)signed.Element("data"));
@@ -185,7 +189,7 @@ sealed partial class Station : IDisposable {
         }
         RequireGame(next);
         File.Copy(Path.Combine(b.Cache,Manifest),Path.Combine(next,Manifest));
-        Swap(b.Game);b.Installed=doc;
+        Swap(b.Game);b.Installed=doc;b.Pass="";HandOut();
         Inspect();Survey(null);
     }
     static bool IsInstalledGame(Process process,Branch b){

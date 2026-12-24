@@ -10,11 +10,19 @@ The language is taken from Windows. The RU/EN button at the top changes it.
 
 ## For players
 
-1. Get the archive from the administrator: it contains team.txt, and the launcher cannot find the team without it. Unpack the whole archive into a permanent folder that you can write to. Keep about 40 GiB free for updates.
-2. Start BigDigLauncher.exe. Open the profile at the top left, press "Copy ID" and send the ID to the administrator. You don't have to enter any code in return.
-3. When the administrator adds you, the "Install" button appears. Later the same button says "Play" or "Update". Close the game before updating.
+1. Download BigDigLauncher.zip with the link from your invitation and unpack the whole archive into a permanent folder that you can write to. Keep about 40 GiB free for updates.
+2. Start BigDigLauncher.exe, paste the key from the invitation, enter your name and press "Join". You can paste the whole letter, the launcher finds the key in it.
+3. The "Install" button appears. Later the same button says "Play" or "Update". Close the game before updating.
 
-Downloading works only while the launcher is open both on your computer and on the administrator's. If the connection is lost, don't press anything: the launcher finds the administrator by itself, usually within a minute. An installed game also starts without a connection.
+A key is for one person and works once. If you have changed your computer, ask the administrator for a new one.
+
+If you got an archive with a team.txt file instead of a key: unpack it, open the profile at the top left, press "Copy ID" and send the ID to the administrator.
+
+You can change your name in the profile, the administrator and publishers see it. Two people cannot have the same name. The game itself takes your name from Steam.
+
+If your access has a last day, you see it on the "Game" tab and in the profile. After that day the game does not start until the administrator prolongs the access. The downloaded files stay. Without a connection to the administrator a tester's game works for several days, usually three. Then you have to open the launcher once while the administrator is online.
+
+Downloading works only while the launcher is open both on your computer and on the administrator's. If the connection is lost, don't press anything: the launcher finds the administrator by itself, usually within a minute. An installed game also starts without a connection, a tester's game within those several days.
 
 The administrator and publishers see whether you are online, which build you have and the version of your launcher.
 
@@ -48,10 +56,30 @@ The "Team" tab shows who is online and who has which build. Only the administrat
 
 ## For the administrator
 
-1. Profile → "Player archive" creates a BigDigLauncher.zip for your team. One archive works for everybody.
-2. Ask the player for the ID from their profile. Team → "+ Add": paste the ID, enter a name and a role. The "Edit" button changes the name and the role or removes the person.
+A new team is created once: start the launcher and press "Create my own team" instead of entering a key. This computer becomes the administrator.
+
+1. Team → "Keys" → "+ Create": write who the keys are for, one person per line, or just a number. "Copy" puts a complete invitation with the link and the key into the clipboard, ready to send. Your launcher must be open when the person joins.
+2. The "Edit" button changes the name, the group and the role or removes the person. It also shows the previous name.
 3. Publish a build on the "Publishing" tab. Keep the launcher open while others download it. The launcher receives builds from publishers by itself and shows how much has arrived and what went wrong.
 4. To close a branch you no longer need: Game → "Branch" → "Close". It is no longer shared and frees the space on your disk.
+
+It also works without keys: Profile → "Player archive" creates an archive with a team.txt file, the player sends you the ID from their profile, and you paste it into Team → "+ Add".
+
+### Groups of testers
+
+The button with the name of the group is at the top left of the "Team" tab. It switches between groups and creates new ones. The team itself has no end date and sees all branches. A group of testers has its own rules:
+
+- the last day of access. You can move it at any time, no new keys are needed;
+- how many days the game works without a connection to you. If your computer is off for longer, the testers' game does not start until you are online;
+- which branches are available. A new branch does not get into the group by itself.
+
+Testers don't see the team list or each other. A tester cannot be a publisher.
+
+"Keys" → "Save the list" creates a CSV table with the keys for a mail service. These keys work, so keep the file private.
+
+To close the access of one person, press "Edit" → "Close the access now". Clear the date to give the access back. "New key" is for somebody who has changed their computer: the name and the group stay, and the old computer leaves the list as soon as the key is used.
+
+The launcher checks the date. To make the game check it too when it is started without the launcher, you need a build with such a check: the launcher puts a signed file, pass.xml, next to BigDig.exe.
 
 Players need launcher 0.4.0 or newer to see branches. Older launchers get only master.
 
@@ -64,11 +92,13 @@ What the "Build" column means:
 - "Sending a build 25%" and "Sending failed": a publisher is sending you a new build;
 - "No data": the person has never connected or uses the old launcher 0.2.
 
+"No access" under a name means that the access of this person has ended.
+
 The launcher version is written under the name. A yellow one is older than yours, so that person should update.
 
 For people who are offline you see the last known state.
 
-Give the publisher role only to people you trust: their builds go to the whole team without your confirmation. A removed person gets no new builds but keeps the downloaded game.
+Give the publisher role only to people you trust: their builds go to the whole team without your confirmation. A removed person gets no new builds but keeps the downloaded game. For a tester, close the access first.
 
 Make a backup of Storage/private.xml, Storage/settings.xml and the Storage/Transport folder. Without them you would have to build the team again. Never send the Storage folder to anybody.
 

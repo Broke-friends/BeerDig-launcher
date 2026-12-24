@@ -10,6 +10,7 @@ using System.Threading;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace BigDig {
@@ -71,18 +72,19 @@ sealed partial class Station {
         if(File.Exists(PathIn("settings.xml"))){
             var x=XElement.Load(PathIn("settings.xml"));saved=x.Elements("branch").ToArray();
             if(!Host){Pin=(string)x.Attribute("pin");Publisher=(string)x.Attribute("host");}
+            LoadAccess(x);
             Limit=(int)x.Attribute("limit");listen=(int?)x.Attribute("port")??0;
             foreach(var p in x.Elements("peer")){
                 string id=(string)p.Attribute("id");
                 if(!Host&&id!=Publisher)continue;
-                Peers.Add(id,p.Value);
+                Peers[id]=p.Value;
                 string grant=(string)p.Attribute("grant");
                 if(Host&&Guid.TryParseExact(grant,"N",out _)){
                     grants[id]=grant;receipts[id]=(string)p.Attribute("receipt")??"";
                 }
             }
         }
-        LoadBranches(saved);LoadBadge();Sweep();Inspect();Survey(null);
+        LoadBranches(saved);LoadBadge();Sweep();Inspect();Survey(null);OwnPass();
     }
     // The wanted state. The startup file and the live settings are both written from this list.
     List<Share> Shares(){
@@ -91,7 +93,7 @@ sealed partial class Station {
             Directory.CreateDirectory(Path.Combine(path,".stfolder"));
             list.Add(new Share{Id=id,Label=label,Path=path,Send=send,Rescan=rescan,Delay=delay,Paused=paused||held.Contains(path),Peers=peers});
         }
-        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&!b.Download,Peers.Keys.ToArray());
+        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&!b.Download,Peers.Keys.Where(id=>!Host||Served(id,b)).ToArray());
         foreach(string peer in Peers.Keys){
             string id=Host?peer:Id;
             Add(BadgeId(id),BadgeId(id),Badge(id),Host,60,1,false,peer);
@@ -109,11 +111,13 @@ sealed partial class Station {
         if(Local)return new[]{"tcp://127.0.0.1:"+Loopback[id]};
         return Host||RelayOnly?new[]{"dynamic"}:new[]{"dynamic","tcp://127.0.0.1:22000"};
     }
+    // The first player with a key can only knock while the network of the administrator is running.
+    public bool Needed=>Peers.Count>0||Tickets.Any(t=>t.Free);
     public void Start(){
         if(Running)return;
-        if(Host)WriteProfiles();
+        if(Host){WriteProfiles();rules=Rules();}
         Inspect();
-        if(Peers.Count==0)return;
+        if(!Needed)return;
         XElement x=XElement.Load(config),def=x.Element("defaults"),opt=x.Element("options"),gui=x.Element("gui");
         string addr="127.0.0.1:"+AvailablePort();
         api="http://"+addr+"/rest/";token=(string)gui.Element("apikey");
@@ -122,7 +126,7 @@ sealed partial class Station {
         x.Elements("device").Where(e=>(string)e.Attribute("id")!=Id).Remove();
         // A new name on every start lets the other side notice that this process is new.
         session="BigDig "+AppVersion+" #"+Guid.NewGuid().ToString("N").Substring(0,8);
-        x.Element("device").SetAttributeValue("name",session);
+        x.Element("device").SetAttributeValue("name",Label);
         foreach(string id in Peers.Keys){
             var device=new XElement(def.Element("device"));
             device.SetAttributeValue("id",id);device.SetAttributeValue("name",Peers[id]);
@@ -190,6 +194,7 @@ sealed partial class Station {
             f["devices"]=share.Peers.Concat(new[]{Id}).Select(p=>new Dictionary<string,object>{{"deviceID",p},{"introducedBy",""},{"encryptionPassword",""}}).ToArray();
             return f;
         }).ToArray();
+        devices[Id]["name"]=Label;
         cfg["devices"]=new[]{devices[Id]}.Concat(Peers.Select(p=>{
             if(!devices.TryGetValue(p.Key,out var d))d=new Dictionary<string,object>((Dictionary<string,object>)defaults["device"]);
             d["deviceID"]=p.Key;d["name"]=p.Value;d["addresses"]=Addresses(p.Key);d["paused"]=false;
@@ -203,8 +208,9 @@ sealed partial class Station {
         foreach(var e in Json.Deserialize<Dictionary<string,object>[]>(Request("events?events=DeviceConnected,DeviceDisconnected&timeout=0&since="+lastEvent))){
             lastEvent=Math.Max(lastEvent,Convert.ToInt32(e["id"]));
             var data=(Dictionary<string,object>)e["data"];string peer=(string)data["id"];
-            if((string)e["type"]=="DeviceDisconnected"){sessions.Remove(peer);Drops++;continue;}
-            string name=data.TryGetValue("deviceName",out var value)?(string)value:"";
+            if((string)e["type"]=="DeviceDisconnected"){sessions.Remove(peer);Drops++;knocks++;continue;}
+            // The name may also contain a key, only the mark of the process is compared.
+            string name=Regex.Match(data.TryGetValue("deviceName",out var value)?(string)value:"","^[^~]*").Value.Trim();
             if(sessions.TryGetValue(peer,out var known)&&known!=name&&Watchdog&&Peers.ContainsKey(peer)){sessions.Remove(peer);Heals++;Redial(peer);}
             else sessions[peer]=name;
         }
