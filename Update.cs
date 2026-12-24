@@ -21,6 +21,7 @@ sealed partial class Station {
     const string Archive="BigDigLauncher.zip";
     string source="",checksum="";
     static System.Version Number(string text)=>System.Version.TryParse(text,out var v)?new System.Version(v.Major,v.Minor,Math.Max(0,v.Build)):new System.Version(0,0,0);
+    public static bool Older(string version,string than)=>!string.IsNullOrEmpty(version)&&Number(version)<Number(than);
     static HttpWebRequest Web(string address){
         // Without this line .NET may choose an old protocol that GitHub does not accept.
         ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
@@ -46,7 +47,7 @@ sealed partial class Station {
         }catch(Exception e) when(e is WebException||e is IOException||e is ArgumentException||e is InvalidOperationException||e is KeyNotFoundException||e is InvalidCastException||e is NullReferenceException){return false;}
     }
     public void InstallUpdate(){
-        if(Update=="")throw new IOException("Новой версии лаунчера нет");
+        if(Update=="")throw new IOException(L("Новой версии лаунчера нет","There is no new launcher version"));
         string zip=PathIn(Archive),next=Program+".new",readme=null;
         try{
             using(var response=Web(source).GetResponse())using(var input=response.GetResponseStream())using(var output=File.Create(zip)){
@@ -54,23 +55,23 @@ sealed partial class Station {
                 while((count=input.Read(buffer,0,buffer.Length))>0){
                     output.Write(buffer,0,count);done+=count;
                     long percent=response.ContentLength>0?100*done/response.ContentLength:0;
-                    if(percent!=shown)Report("Скачиваем лаунчер "+Update+"   "+(shown=percent)+"%");
+                    if(percent!=shown)Report(L("Скачиваем лаунчер ","Downloading launcher ")+Update+"   "+(shown=percent)+"%");
                 }
             }
-            if(Digest(zip)!=checksum)throw new IOException("Лаунчер скачался с ошибкой. Попробуй ещё раз.");
+            if(Digest(zip)!=checksum)throw new IOException(L("Лаунчер скачался с ошибкой. Попробуй ещё раз.","The launcher was not downloaded correctly. Try again."));
             using(var files=ZipFile.OpenRead(zip)){
                 const string folder="BigDigLauncher/";
                 var exe=files.GetEntry(folder+"BigDigLauncher.exe");var engine=files.GetEntry(folder+"Engine/syncthing.exe");var guide=files.GetEntry(folder+"README.txt");
-                if(exe==null||engine==null)throw new IOException("В архиве нет лаунчера BigDig");
+                if(exe==null||engine==null)throw new IOException(L("В архиве нет лаунчера BigDig","The archive has no BigDig launcher"));
                 using(var sha=SHA256.Create())using(var stream=engine.Open())
-                    if(Hex(sha.ComputeHash(stream))!=EngineHash)throw new IOException("Эту версию нужно поставить вручную: закрой лаунчер и распакуй архив с GitHub поверх его папки.");
+                    if(Hex(sha.ComputeHash(stream))!=EngineHash)throw new IOException(L("Эту версию нужно поставить вручную: закрой лаунчер и распакуй архив с GitHub поверх его папки.","Install this version by hand: close the launcher and unpack the archive from GitHub over its folder."));
                 exe.ExtractToFile(next,true);
                 if(guide!=null)using(var reader=new StreamReader(guide.Open()))readme=reader.ReadToEnd();
             }
             var name=AssemblyName.GetAssemblyName(next);
-            if(name.Name!="BigDigLauncher"||name.Version.ToString(3)!=Update)throw new IOException("В архиве другая версия лаунчера");
+            if(name.Name!="BigDigLauncher"||name.Version.ToString(3)!=Update)throw new IOException(L("В архиве другая версия лаунчера","The archive has another launcher version"));
             Exchange();
-        }catch(BadImageFormatException){throw new IOException("В архиве нет лаунчера BigDig");}
+        }catch(BadImageFormatException){throw new IOException(L("В архиве нет лаунчера BigDig","The archive has no BigDig launcher"));}
         finally{File.Delete(zip);File.Delete(next);}
         if(readme!=null)try{File.WriteAllText(Path.Combine(Path.GetDirectoryName(Program),"README.txt"),readme,new UTF8Encoding(true));}catch(IOException){}catch(UnauthorizedAccessException){}
     }

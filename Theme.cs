@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -41,7 +42,9 @@ static class Art {
         }
         return bitmap;
     }
+    public static HashSet<string> Drawn; // only in the page test
     public static void Type(Graphics g,string text,int x,int y,int w,int h,int size,Color c,bool bold=false,bool center=false){
+        Drawn?.Add(text);
         using(var font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
             TextRenderer.DrawText(g,text,font,new Rectangle(x,y,w,h),c,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|(center?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left));
     }
@@ -129,14 +132,14 @@ sealed class ActionKey:Control,IButtonControl {
             using(var fgBrush=new SolidBrush(Art.Bg))
             using(var pen=new Pen(Art.Bg,2.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
                 int y=Height/2,x=34;
-                if(Text=="Играть")g.FillPolygon(fgBrush,new[]{new Point(x-6,y-9),new Point(x+9,y),new Point(x-6,y+9)});
-                else if(Text=="Обновить"){g.DrawArc(pen,x-8,y-8,16,16,32,280);g.DrawLines(pen,new[]{new Point(x+1,y-4),new Point(x+8,y-4),new Point(x+8,y-11)});}
+                if(Text==L("Играть","Play"))g.FillPolygon(fgBrush,new[]{new Point(x-6,y-9),new Point(x+9,y),new Point(x-6,y+9)});
+                else if(Text==L("Обновить","Update")){g.DrawArc(pen,x-8,y-8,16,16,32,280);g.DrawLines(pen,new[]{new Point(x+1,y-4),new Point(x+8,y-4),new Point(x+8,y-11)});}
                 else{g.DrawLine(pen,x,y-10,x,y+4);g.DrawLines(pen,new[]{new Point(x-6,y-1),new Point(x,y+5),new Point(x+6,y-1)});g.DrawLine(pen,x-9,y+10,x+9,y+10);}
             }
             Art.Type(g,Text,43,down?1:0,Width-63,Height,20,Art.Bg,true,true);
             return;
         }
-        Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text=="Удалить"?Art.C(0xffb49e):Art.Light;
+        Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text==L("Удалить","Remove")?Art.C(0xffb49e):Art.Light;
         var r=ClientRectangle;if(down)r.Offset(0,1);
         TextRenderer.DrawText(g,Text,Font,r,fg,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
     }
@@ -162,6 +165,7 @@ sealed class ActionKey:Control,IButtonControl {
 sealed class Field:Control {
     internal readonly TextBox Edit;
     readonly string hint;
+    internal string Hinted=>hint;
     int grab=-1;
     [DllImport("user32.dll")]static extern int SendMessage(IntPtr h,int m,int a,int b);
     int First=>SendMessage(Edit.Handle,206,0,0);

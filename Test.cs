@@ -29,7 +29,7 @@ class Check {
     }
     static Player Row(Station s,string name)=>s.Roster.FirstOrDefault(p=>p.Name==name)??new Player();
     [STAThread] static void Main(string[] args){
-        Console.OutputEncoding=new System.Text.UTF8Encoding(false);
+        Console.OutputEncoding=new System.Text.UTF8Encoding(false);Russian=true; // the tests press Russian buttons on any computer
         string mode=args.Length>1?args[1]:"live",engine=Path.GetFullPath(args[0]),dir="test-"+mode+"-"+Guid.NewGuid().ToString("N").Substring(0,8);
         Directory.CreateDirectory(dir);Directory.SetCurrentDirectory(dir);Console.WriteLine(dir);
         try{
@@ -68,6 +68,7 @@ class Check {
             tester.Apply();
             WaitFor(()=>{owner.Poll();tester.Poll();return Row(owner,"Guest").Version=="1"&&!Row(owner,"Guest").Loading;},"owner sees the installed build");
             WaitFor(()=>{owner.Poll();editor.Poll();return Row(editor,"Guest").Version=="1"&&Row(editor,"Администратор").Owner;},"publisher sees the team and its builds");
+            CheckThat(owner.Roster.Concat(editor.Roster).Count(p=>p.App==Station.AppVersion)==6,"owner and publisher see the launcher version of everybody");
             bytes[8000000]++;File.WriteAllBytes(@"src\UnityPlayer.dll",bytes);
             editor.Publish("src","2","remote update");
             WaitFor(()=>{editor.Poll();return owner.Poll()==editor.Id;},"authorized upload");owner.AcceptUpload(editor.Id);
@@ -201,6 +202,8 @@ class Check {
             until(()=>find(boss,"Изменить")!=null,"player is in the list");
             press(boss,"Публикация");fields(boss)[0].Text=Path.GetFullPath("src");fields(boss)[1].Text="1.0";press(boss,"Опубликовать");
             press(guest,"Установить");until(()=>find(guest,"Играть")!=null,"player installed the game");
+            press(guest,"RU");CheckThat(find(guest,"Play")!=null&&find(guest,"Играть")==null&&File.ReadAllText(@"b\language.txt")=="en","the player switched to English");guest.Snapshot("english.png");
+            press(guest,"EN");CheckThat(find(guest,"Играть")!=null,"and back to Russian");
             press(boss,"Игра");press(boss,"Установить");until(()=>find(boss,"Играть")!=null,"owner installed the game");
             press(boss,"Команда");until(()=>Row(owner,"Guest").Version=="1.0"&&!Row(owner,"Guest").Loading,"list shows the build");boss.Snapshot("owner.png");
             press(boss,"Изменить");press(boss,"Паблишер");press(boss,"Сохранить");

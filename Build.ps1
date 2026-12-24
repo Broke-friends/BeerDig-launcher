@@ -47,24 +47,26 @@ if($Version){
 }
 function New-BigDigBinary($name,$kind,$entry,$main){
     $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs $release Network.cs Theme.cs Team.cs Update.cs Branches.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs $release Network.cs Theme.cs Team.cs Update.cs Branches.cs Lang.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
 $folder='BigDigLauncher'
 $path=Join-Path $work $folder
 New-Item "$path/Engine" -ItemType Directory -Force | Out-Null
 New-BigDigBinary "$path/BigDigLauncher.exe" winexe Window.cs BigDig.Window
-Copy-Item Guide.md "$path/README.txt" -Force
+$guides="ENGLISH TEXT IS BELOW`r`n`r`n"+[IO.File]::ReadAllText("$PSScriptRoot/Guide.ru.md")+"`r`n`r`n"+[IO.File]::ReadAllText("$PSScriptRoot/Guide.md")
+[IO.File]::WriteAllText("$path/README.txt",$guides,[Text.UTF8Encoding]::new($true))
 $items=@("$folder/BigDigLauncher.exe","$folder/README.txt")
 foreach($file in 'syncthing.exe','AUTHORS.txt','LICENSE.txt','README.txt'){
     Copy-Item "$engine/$file" "$path/Engine/$file" -Force
     $items+="$folder/Engine/$file"
 }
 # One program for everybody. Check the pages and the tabs of each role.
-foreach($role in 'player','editor','owner'){
+foreach($page in 'player ru','player en','editor ru','editor en','owner ru','owner en'){
+    $role,$language=$page -split ' '
     Remove-Item "$path/error.txt" -ErrorAction SilentlyContinue
-    $run=Start-Process -FilePath "$path/BigDigLauncher.exe" -ArgumentList '--ui-test',$role -Wait -WindowStyle Hidden -PassThru
-    if($run.ExitCode -or !(Test-Path "$path/$role-play.png")){throw "UI test failed for $role. $(Get-Content "$path/error.txt" -Raw)"}
+    $run=Start-Process -FilePath "$path/BigDigLauncher.exe" -ArgumentList '--ui-test',$role,$language -Wait -WindowStyle Hidden -PassThru
+    if($run.ExitCode -or !(Test-Path "$path/$role-$language-play.png")){throw "UI test failed for $page. $(Get-Content "$path/error.txt" -Raw)"}
 }
 # Never package a whole directory. A previous run may contain Storage and private keys.
 if($Team){Copy-Item $Team "$path/team.txt" -Force;$items+="$folder/team.txt"}

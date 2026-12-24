@@ -40,10 +40,10 @@ sealed partial class Station {
     public static string Version(XElement doc)=>(string)doc?.Attribute("version")??"";
     public static long Revision(XElement doc)=>(long?)doc?.Attribute("revision")??0L;
     public static string Notes(XElement doc)=>(string)doc?.Element("notes")??"";
-    public static string Role(bool editor)=>editor?"Паблишер":"Тестер";
+    public static string Role(bool editor)=>editor?L("Паблишер","Publisher"):L("Тестер","Tester");
     static string RequireId(string input){
         string id=input.Trim().ToUpperInvariant();
-        if(!Regex.IsMatch(id,@"^[A-Z2-7]{7}(-[A-Z2-7]{7}){7}$"))throw new IOException("Скопируй полный ID из профиля игрока.");
+        if(!Regex.IsMatch(id,@"^[A-Z2-7]{7}(-[A-Z2-7]{7}){7}$"))throw new IOException(L("Скопируй полный ID из профиля игрока.","Copy the full ID from the player's profile."));
         const string alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
         string raw=id.Replace("-","");
         for(int group=0;group<56;group+=14){
@@ -52,16 +52,16 @@ sealed partial class Station {
                 int n=alphabet.IndexOf(raw[group+i])*(1+i%2);
                 sum+=n/32+n%32;
             }
-            if(raw[group+13]!=alphabet[(32-sum%32)%32])throw new IOException("В ID ошибка. Скопируй его заново.");
+            if(raw[group+13]!=alphabet[(32-sum%32)%32])throw new IOException(L("В ID ошибка. Скопируй его заново.","The ID has a mistake. Copy it again."));
         }
         return id;
     }
     public void Member(string raw,string nickname,bool editor,bool remove=false){
-        if(!Host)throw new InvalidOperationException("Список доступен администратору.");
+        if(!Host)throw new InvalidOperationException(L("Список доступен администратору.","Only the administrator can change the list."));
         string id=RequireId(raw);
-        if(id==Id)throw new IOException("Это твой ID.");
+        if(id==Id)throw new IOException(L("Это твой ID.","This is your own ID."));
         nickname=nickname.Trim();
-        if(!remove&&(nickname.Length<1||nickname.Length>32||nickname.Any(char.IsControl)))throw new IOException("Введи имя длиной от 1 до 32 символов.");
+        if(!remove&&(nickname.Length<1||nickname.Length>32||nickname.Any(char.IsControl)))throw new IOException(L("Введи имя длиной от 1 до 32 символов.","Enter a name of 1 to 32 characters."));
         if(remove)Peers.Remove(id);else Peers[id]=nickname;
         if(!editor||remove){grants.Remove(id);receipts.Remove(id);}
         else if(!IsEditor(id))grants[id]=Guid.NewGuid().ToString("N");
@@ -71,8 +71,8 @@ sealed partial class Station {
         if(Host||Running)throw new InvalidOperationException();
         var parts=invite.Trim().ToUpperInvariant().Split('.');
         string id=RequireId(parts[0]);
-        if(parts.Length!=2||!Regex.IsMatch(parts[1],"^[0-9A-F]{64}$")||id==Id)throw new IOException("Проверь файл подключения к BigDig.");
-        if(!string.IsNullOrEmpty(Pin)&&(Pin!=parts[1]||Publisher!=id))throw new IOException("Эта папка привязана к другой команде.");
+        if(parts.Length!=2||!Regex.IsMatch(parts[1],"^[0-9A-F]{64}$")||id==Id)throw new IOException(L("Проверь файл подключения к BigDig.","Check the team.txt file."));
+        if(!string.IsNullOrEmpty(Pin)&&(Pin!=parts[1]||Publisher!=id))throw new IOException(L("Эта папка привязана к другой команде.","This folder belongs to another team."));
         Publisher=id;Pin=parts[1];Peers.Clear();Peers[id]="BigDig";Save();LoadBadge();
     }
     public void Save(){
@@ -103,7 +103,7 @@ sealed partial class Station {
         // Publishers see the same list of builds as the owner, but without device IDs.
         var team=new XElement("team",Roster.Select(p=>new XElement("player",new XAttribute("name",p.Name),
             new XAttribute("owner",p.Owner),new XAttribute("editor",p.Editor),new XAttribute("online",p.Online),new XAttribute("known",p.Known),
-            new XAttribute("loading",p.Loading),new XAttribute("branch",p.Key),new XAttribute("version",p.Version),new XAttribute("revision",p.Revision),
+            new XAttribute("loading",p.Loading),new XAttribute("branch",p.Key),new XAttribute("app",p.App),new XAttribute("version",p.Version),new XAttribute("revision",p.Revision),
             new XAttribute("seen",p.Online||p.Seen==default(DateTime)?0:p.Seen.Ticks))));
         foreach(var p in Peers){
             string id=p.Key;
@@ -126,7 +126,7 @@ sealed partial class Station {
         teamKey=TeamKey();writtenAt=DateTime.UtcNow;
     }
     string teamKey;DateTime writtenAt;
-    string TeamKey()=>string.Join("|",Roster.Select(p=>p.Name+p.Editor+p.Online+p.Known+p.Loading+p.Key+p.Version+p.Revision));
+    string TeamKey()=>string.Join("|",Roster.Select(p=>p.Name+p.Editor+p.Online+p.Known+p.Loading+p.Key+p.App+p.Version+p.Revision));
     // In-memory state for the isolated --ui-test process only.
     internal void Preview(string role){
         Linked=true;
@@ -135,14 +135,14 @@ sealed partial class Station {
         Master.Offer=offer(2,"2026.12.24-1304",13180000000);
         Branches=role=="owner"?new[]{Master,rope,town}:new[]{Master,rope,town,new Branch(Root,"00000003","old-idea"){Installed=offer(1,"2026.12.01-1000",9900000000),Closed=true}};
         Update="0.5.0";Branching=true;
-        if(role!="owner"){Name="Игрок";Grant=role=="editor"?Guid.NewGuid().ToString("N"):"";}
+        if(role!="owner"){Name=L("Игрок","Player");Grant=role=="editor"?Guid.NewGuid().ToString("N"):"";}
         Roster=new[]{
-            new Player{Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2},
-            new Player{Name="Игрок 1",Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2,Link="домашняя сеть"},
-            new Player{Name="Игрок 2",Online=true,Known=true,Loading=true,Percent=43,Key="00000001",Link="напрямую"},
-            new Player{Name="Игрок 3",App="0.3.2",Known=true,Key="00000002",Version="2026.12.20-1815",Revision=3,Seen=new DateTime(2026,12,23,21,40,0,DateTimeKind.Local)},
-            new Player{Name="Игрок 4",Online=true,Known=true,Link="через посредника"},
-            new Player{Name="Игрок 5"},
+            new Player{Name="Администратор",App=App,Owner=true,Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2},
+            new Player{Name=L("Игрок 1","Player 1"),App=App,Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2,Link=L("домашняя сеть","home network")},
+            new Player{Name=L("Игрок 2","Player 2"),App=App,Online=true,Known=true,Loading=true,Percent=43,Key="00000001",Link=L("напрямую","direct")},
+            new Player{Name=L("Игрок 3","Player 3"),App="0.3.2",Known=true,Key="00000002",Version="2026.12.20-1815",Revision=3,Seen=new DateTime(2026,12,23,21,40,0,DateTimeKind.Local)},
+            new Player{Name=L("Игрок 4","Player 4"),App=App,Online=true,Known=true,Link=L("через посредника","through a relay")},
+            new Player{Name=L("Игрок 5","Player 5")},
         };
         if(role=="owner")for(int i=1;i<Roster.Length;i++){string id=string.Join("-",Enumerable.Repeat(new string((char)('A'+i),7),8));Roster[i].Id=id;Peers[id]=Roster[i].Name;if(i==1)grants[id]="";}
     }
@@ -151,12 +151,12 @@ sealed partial class Station {
         if(Host){Name="Администратор";Branching=true;foreach(var b in Branches)b.Offer=Build(b,b.Cache);return false;}
         var p=Read(Badge(Id));
         if(p==null)return false;
-        if(p.Name!="profile"||(string)p.Attribute("id")!=Id)throw new IOException("Получен чужой профиль");
+        if(p.Name!="profile"||(string)p.Attribute("id")!=Id)throw new IOException(L("Получен чужой профиль","Received a profile of another player"));
         Name=(string)p.Attribute("name");Grant=(string)p.Attribute("grant")??"";
         Receipt=(string)p.Attribute("receipt");bool changed=TakeOffers(p);
         Roster=(p.Element("team")?.Elements("player")??Enumerable.Empty<XElement>()).Select(e=>new Player{
             Name=(string)e.Attribute("name"),Owner=(bool)e.Attribute("owner"),Editor=(bool)e.Attribute("editor"),Online=(bool)e.Attribute("online"),
-            Known=(bool)e.Attribute("known"),Loading=(bool)e.Attribute("loading"),Key=(string)e.Attribute("branch")??"",Version=(string)e.Attribute("version"),Revision=(long)e.Attribute("revision"),
+            Known=(bool)e.Attribute("known"),Loading=(bool)e.Attribute("loading"),Key=(string)e.Attribute("branch")??"",App=(string)e.Attribute("app")??"",Version=(string)e.Attribute("version"),Revision=(long)e.Attribute("revision"),
             Seen=new DateTime((long)e.Attribute("seen"),DateTimeKind.Utc)}).ToArray();
         return changed;
     }
@@ -194,7 +194,7 @@ sealed partial class Station {
     void Survey(Dictionary<string,object> connections){
         if(!Host)return;
         var seen=connections==null?null:Get("stats/device");
-        var list=new List<Player>{new Player{Id=Id,Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,Key=Current.Key,Version=Current.Playable?Version(Current.Installed):"",Revision=Current.Playable?Revision(Current.Installed):0}};
+        var list=new List<Player>{new Player{Id=Id,Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,App=App,Key=Current.Key,Version=Current.Playable?Version(Current.Installed):"",Revision=Current.Playable?Revision(Current.Installed):0}};
         foreach(var peer in Peers){
             var p=new Player{Id=peer.Key,Name=peer.Value,Editor=IsEditor(peer.Key)};
             ReadState(p);
@@ -204,7 +204,7 @@ sealed partial class Station {
             }else{
                 if(connections.TryGetValue(p.Id,out var item)&&item is Dictionary<string,object> link&&(bool)link["connected"]){
                     p.Online=true;
-                    p.Link=((string)link["type"]).StartsWith("relay")?"через посредника":(bool)link["isLocal"]?"домашняя сеть":"напрямую";
+                    p.Link=((string)link["type"]).StartsWith("relay")?L("через посредника","through a relay"):(bool)link["isLocal"]?L("домашняя сеть","home network"):L("напрямую","direct");
                     announced.TryGetValue(p.Id,out var before);
                     if((before??"")!=p.Loads){announced[p.Id]=p.Loads;if(p.Loads!="")Announce(p.Id);}
                     var branch=Branches.FirstOrDefault(b=>b.Key==p.Key);
@@ -226,12 +226,12 @@ sealed partial class Station {
         }
     }
     public void AcceptUpload(string id){
-        if(!Host||!IsEditor(id))throw new InvalidOperationException("Нет права публикации");
+        if(!Host||!IsEditor(id))throw new InvalidOperationException(L("Нет права публикации","You have no right to publish"));
         var dir=Upload(grants[id]);var input=Path.Combine(dir,UploadManifest);
-        if(new FileInfo(input).Length>16777216)throw new IOException("Слишком большой список файлов");
+        if(new FileInfo(input).Length>16777216)throw new IOException(L("Слишком большой список файлов","The file list is too large"));
         var draft=XElement.Load(input);
         string request=(string)draft.Attribute("submission");
-        if(!Guid.TryParseExact(request,"N",out _)||(string)draft.Attribute("grant")!=grants[id])throw new IOException("Загрузка не соответствует роли");
+        if(!Guid.TryParseExact(request,"N",out _)||(string)draft.Attribute("grant")!=grants[id])throw new IOException(L("Загрузка не соответствует роли","The upload does not match the role"));
         if(receipts.TryGetValue(id,out var prior)&&prior==request)return;
         refused.Add(request);
         // The upload must not change while it is being checked.
@@ -245,15 +245,15 @@ sealed partial class Station {
             foreach(var f in files){
                 var name=(string)f.Attribute("name");
                 string dest=Safe(next,name),source=Safe(dir,name);
-                if(name.StartsWith(".")||name.Equals(Manifest,StringComparison.OrdinalIgnoreCase)||name.Equals(UploadManifest,StringComparison.OrdinalIgnoreCase))throw new IOException("Недопустимый файл");
+                if(name.StartsWith(".")||name.Equals(Manifest,StringComparison.OrdinalIgnoreCase)||name.Equals(UploadManifest,StringComparison.OrdinalIgnoreCase))throw new IOException(L("Недопустимый файл","Invalid file"));
                 var check=new FileInfo(source);
-                if((check.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая ссылка");
+                if((check.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(L("Недопустимая ссылка","Links are not allowed"));
                 for(DirectoryInfo parent=check.Directory;parent!=null&&!parent.FullName.Equals(Path.GetFullPath(dir),StringComparison.OrdinalIgnoreCase);parent=parent.Parent)
-                    if((parent.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая папка");
+                    if((parent.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(L("Недопустимая папка","Invalid folder"));
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                Report($"Приём от {Peers[id]}   {++i} / {files.Length}");
+                Report(L("Приём от ","Receiving from ")+Peers[id]+"   "+(++i)+" / "+files.Length);
                 Link(source,dest);
-                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash"))throw new IOException("Получен неполный файл "+name);
+                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash"))throw new IOException(L("Получен неполный файл ","Received an incomplete file ")+name);
             }
             RequireGame(next);
             var doc=new XElement("release",new XAttribute("revision",NextRevision(branch)),new XAttribute("version",Version(draft)),

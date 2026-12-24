@@ -1,79 +1,86 @@
 ﻿# BigDig Launcher
 
-Лаунчер для закрытого тестирования BigDig на Windows x64. Сборки раздаются с компьютера администратора, отдельный сервер не нужен. Программа одна для всех, набор вкладок зависит от роли.
+A Windows x64 launcher for the closed testing of BigDig. Builds are shared from the administrator's computer, no separate server is needed. Everybody uses the same program, and the role decides which tabs are visible.
 
-[Скачать](https://github.com/Broke-friends/BeerDig-launcher/releases/latest) · [Инструкция](Guide.md)
+[Download](https://github.com/Broke-friends/BeerDig-launcher/releases/latest) · [Guide](Guide.md) · [Инструкция на русском](Guide.ru.md)
 
-![Экран игры](docs/Launcher.png)
+![Game page](docs/Launcher.png)
 
-## Роли
+The interface is in English and Russian. The launcher takes the language from Windows, and the RU/EN button at the top changes it.
 
-| | Тестер | Паблишер | Администратор |
+## Roles
+
+| | Tester | Publisher | Administrator |
 |---|---|---|---|
-| Скачать игру, обновить, играть | да | да | да |
-| Видеть, кто в сети и у кого какая сборка | | да | да |
-| Публиковать сборки | | да | да |
-| Добавлять людей и менять роли | | | да |
+| Download, update and play the game | yes | yes | yes |
+| See who is online and who has which build | | yes | yes |
+| Publish builds | | yes | yes |
+| Add people and change roles | | | yes |
 
-Администратор — тот, у кого в папке `Storage` лежит закрытый ключ команды `private.xml`. Его лаунчер подписывает сборки и должен быть открыт, пока их скачивают. Сборки паблишеров подписываются автоматически после проверки целостности.
+The administrator is the one whose `Storage` folder holds the private key of the team, `private.xml`. Their launcher signs the builds and must stay open while others download. Builds from publishers are signed automatically after an integrity check.
 
-![Команда](docs/Team.png)
+![Team page](docs/Team.png)
 
-## Начало работы
+## Getting started
 
-1. Распакуй архив из релиза и открой `BigDigLauncher.exe`. Он предложит создать команду: этот компьютер станет администратором.
-2. **Профиль → Архив игрока** создаёт `BigDigLauncher.zip` для этой команды. В него попадают программа и `team.txt` с ID администратора и отпечатком открытого ключа.
-3. Игрок присылает ID из профиля, администратор добавляет его во вкладке **Команда**.
-4. Во вкладке **Публикация** выбери папку готовой игры с `BigDig.exe`, укажи версию и опубликуй.
+1. Unpack the archive from the latest release and open `BigDigLauncher.exe`. It offers to create a team: this computer becomes the administrator.
+2. **Profile → Player archive** creates a `BigDigLauncher.zip` for this team. It contains the program and `team.txt` with the administrator's ID and the fingerprint of the public key.
+3. A player sends the ID from their profile, and the administrator adds it on the **Team** tab.
+4. On the **Publishing** tab choose the folder of a finished game with `BigDig.exe`, enter a version and publish it.
 
-Папка `Storage` содержит ключи, настройки и файлы игры. Не публикуй её и держи резервную копию.
+The `Storage` folder contains keys, settings and game files. Never publish it, and keep a backup.
 
-## Как устроена связь
+## How the connection works
 
-Файлы передаёт Syncthing 2.2.0. Он запускается один раз вместе с лаунчером. Установка, публикация и изменения в команде применяются к работающей сети через её локальный API: перезапуск обрывал связь, и восстановление занимало до семи минут.
+Files are transferred by Syncthing 2.2.0. It starts once together with the launcher. Installing, publishing and team changes are applied to the running network through its local API: a restart used to break the connection, and recovery took up to seven minutes.
 
-- `bigdig-test` — сборка master, от администратора игрокам.
-- `bd-branch-*` — сборки остальных веток. У игрока папка подключается, только когда он скачивает ветку.
-- `bd-user-*` — подписанный профиль с именем и ролью. Паблишеры получают в нём и список команды.
-- `bd-push-*` — сборка паблишера, к администратору.
-- `bd-state-*` — какая сборка стоит у игрока, к администратору.
+- `bigdig-test`: the master build, from the administrator to the players.
+- `bd-branch-*`: builds of the other branches. A player joins such a folder only when downloading that branch.
+- `bd-user-*`: a signed profile with the name and the role. Publishers also receive the team list in it.
+- `bd-push-*`: a build from a publisher, to the administrator.
+- `bd-state-*`: which build a player has, to the administrator.
 
-Если процесс игрока пропал, не попрощавшись (бывает через посредника или VPN), у администратора остаётся мёртвое соединение и мешает новому. При каждом запуске лаунчер берёт новую метку в имени устройства. По смене метки администратор узнаёт о перезапуске и сразу закрывает старое соединение.
+If a player's process disappears without saying goodbye (this happens behind a relay or a VPN), the administrator keeps a dead connection that blocks the new one. On every start the launcher puts a new mark into the device name. When the mark changes, the administrator knows about the restart and drops the old connection at once.
 
-Ветки лежат в `Storage/Branches/<ключ>`, master — прямо в `Storage`. `Transfer` хранит полученные файлы, `Game` — установленную игру; это жёсткие ссылки на одни и те же данные, поэтому место занимает одна копия. Новую ветку Syncthing собирает из совпавших блоков остальных папок.
+Branches are stored in `Storage/Branches/<key>`, master is directly in `Storage`. `Transfer` holds the received files and `Game` the installed game. They are hard links to the same data, so only one copy takes up space. Syncthing builds a new branch from matching blocks of the other folders and downloads only the rest.
 
-## Обновление лаунчера
+## Launcher updates
 
-При запуске и затем каждые пять минут лаунчер спрашивает у GitHub последний релиз этого репозитория. Если версия новее, сверху появляется полоса с кнопкой «Обновить». По ней лаунчер скачивает `BigDigLauncher.zip`, сверяет SHA-256 с указанным на GitHub, заменяет свой файл и перезапускается.
+At the start and then every five minutes the launcher asks GitHub for the latest release of this repository. If it is newer, a bar with an "Update" button appears at the top. The button downloads `BigDigLauncher.zip`, compares its SHA-256 with the one on GitHub, replaces the program and restarts it.
 
-Релизы собирает GitHub: [release.yml](.github/workflows/release.yml) запускается после каждого слияния в `main`, собирает программу, прогоняет все тесты и выпускает `BigDigLauncher.zip`. Если тест не прошёл, релиза не будет. Изменения только в документации релиз не запускают.
+Releases are made by GitHub: [release.yml](.github/workflows/release.yml) runs after every merge into `main`, builds the program, runs all the tests and publishes `BigDigLauncher.zip`. If a test fails, there is no release. Changes in documentation alone do not start it.
 
-- Номер растёт сам: после 0.4.0 выйдет 0.4.1. Чтобы начать новую серию, подними `AppVersion` в `Release.cs`, например до 0.5.0.
-- В описание релиза попадают заголовки коммитов.
-- Перед слиянием проверь изменения у себя: `./Build.ps1 -NetworkTest`.
+- The number grows by itself: 0.4.0 is followed by 0.4.1. To start a new series, raise `AppVersion` in `Release.cs`, for example to 0.5.0.
+- Commit titles go into the release description.
+- Check your changes before merging: `./Build.ps1 -NetworkTest`.
 
-Каждый релиз сразу предлагается всем игрокам, поэтому незаконченное держи в отдельной ветке.
+Every release is offered to all players right away, so keep unfinished work in a separate branch.
 
-Репозиторий публичный, поэтому архив для релиза собирай без `-Team`. ID администратора из `team.txt` позволяет узнать его IP-адрес. Если в новой версии другой Syncthing, лаунчер попросит поставить её вручную.
+The repository is public, so build release archives without `-Team`: the administrator's ID from `team.txt` can be used to find their IP address. If a new version contains another Syncthing, the launcher asks to install it by hand.
 
-## Сборка
+## Building
 
-Windows x64, PowerShell, .NET Framework 4.8, tar.exe и .NET SDK 8 с Roslyn. Подходит SDK из установки Unity.
+You need Windows x64, PowerShell, .NET Framework 4.8 and the .NET SDK 8 or newer with Roslyn. The SDK that comes with Unity also works.
 
 ```powershell
 ./Build.ps1
 ```
 
-Сценарий скачивает [Syncthing 2.2.0](https://github.com/syncthing/syncthing/releases/tag/v2.2.0), сверяет SHA-256, собирает программу и открывает все страницы для трёх ролей. Результат: `dist/BigDigLauncher.zip`. `-Team <путь к team.txt>` добавляет в архив привязку к команде, такой архив отправляй только игрокам. `-Archive` принимает локальный путь к архиву Syncthing, `-SdkRoot` указывает каталог с dotnet.exe и sdk.
+The script downloads [Syncthing 2.2.0](https://github.com/syncthing/syncthing/releases/tag/v2.2.0), checks its SHA-256, builds the program and opens every page for three roles in both languages. The result is `dist/BigDigLauncher.zip`.
 
-`-NetworkTest` добавляет сетевые тесты, около минуты:
+- `-Team <path to team.txt>` ties the archive to a team. Send such an archive only to your players.
+- `-Version 1.2.3` sets the version number, the release workflow uses it.
+- `-Archive` takes a local Syncthing archive, `-SdkRoot` is the folder with dotnet.exe and sdk.
 
-- `live` — установка, роли, обновления, список сборок, защита от подмены файлов; связь при этом не должна обрываться;
-- `window` — настоящие окна администратора и игрока, управляемые кнопками;
-- `progress` — проценты у администратора внутри большого файла;
-- `update` — обновление лаунчера, в том числе подменённый архив и чужой адрес;
-- `ghost` и `ghost-old` — мёртвое соединение с исправлением и без него.
+`-NetworkTest` adds network tests, about a minute:
 
-Отдельно можно запустить `dist/Test.exe <syncthing.exe> relay` — связь через настоящие серверы Syncthing после перезапуска администратора. `dist/Test.exe <syncthing.exe> github` скачивает и проверяет последний релиз.
+- `live`: installation, roles, updates, the list of builds, protection against changed files. The connection must not drop.
+- `branches`: several branches side by side, switching, removing and closing.
+- `window`: real windows of the administrator and a player, operated through their buttons.
+- `progress`: the percentage the administrator sees inside a large file.
+- `update`: updating the launcher, including a changed archive and a foreign address.
+- `ghost` and `ghost-old`: a dead connection with and without the fix.
 
-При обновлении передаются только изменённые блоки. Во время установки на диске одновременно лежат кэш, текущая версия и подготовленная копия.
+Two more tests are started separately. `dist/Test.exe <syncthing.exe> relay` checks the connection through real Syncthing servers after the administrator restarts. `dist/Test.exe <syncthing.exe> github` downloads and checks the latest release.
+
+Every text in the code is written in both languages: `L("Играть","Play")`. The page test fails if an English page shows Russian text.

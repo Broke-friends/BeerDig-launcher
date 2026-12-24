@@ -1,75 +1,79 @@
 ﻿# BigDig Launcher
 
-Одна программа для всех. Какие вкладки видны, зависит от роли, которую назначил администратор.
+One program for everybody. The role given by the administrator decides which tabs you see.
 
-- Тестер: скачивает игру и запускает её.
-- Паблишер: дополнительно видит вкладки «Команда» и «Публикация».
-- Администратор: дополнительно добавляет и удаляет людей и меняет роли. Это тот, на чьём компьютере создана команда.
+- Tester: downloads the game and plays it.
+- Publisher: also sees the "Team" and "Publishing" tabs.
+- Administrator: also adds and removes people and changes roles. This is the person on whose computer the team was created.
 
-## Игроку
+The language is taken from Windows. The RU/EN button at the top changes it.
 
-1. Возьми архив у администратора: в нём есть файл team.txt, без него лаунчер не найдёт команду. Распакуй его целиком в постоянную папку с правом записи. Лучше оставить 40 ГиБ с запасом на обновления.
-2. Запусти BigDigLauncher.exe. Слева сверху открой профиль, нажми «Копировать ID» и передай ID администратору. Код в ответ вводить не нужно.
-3. Когда администратор добавит тебя, появится кнопка «Установить». Потом она же предлагает «Играть» или «Обновить». Закрывай игру перед обновлением.
+## For players
 
-Скачивать можно, только пока лаунчер открыт и у тебя, и у администратора. Если связь пропала, ничего нажимать не нужно: лаунчер ищет администратора сам, обычно до минуты. Установленная игра запускается и без связи.
+1. Get the archive from the administrator: it contains team.txt, and the launcher cannot find the team without it. Unpack the whole archive into a permanent folder that you can write to. Keep about 40 GiB free for updates.
+2. Start BigDigLauncher.exe. Open the profile at the top left, press "Copy ID" and send the ID to the administrator. You don't have to enter any code in return.
+3. When the administrator adds you, the "Install" button appears. Later the same button says "Play" or "Update". Close the game before updating.
 
-Администратор и паблишеры видят, в сети ли ты и какая сборка у тебя стоит.
+Downloading works only while the launcher is open both on your computer and on the administrator's. If the connection is lost, don't press anything: the launcher finds the administrator by itself, usually within a minute. An installed game also starts without a connection.
 
-Папка Game при обновлении заменяется целиком, не храни в ней свои файлы. Папку Storage никому не отправляй: в ней твой ID и ключи.
+The administrator and publishers see whether you are online, which build you have and the version of your launcher.
 
-## Ветки
+The Game folder is replaced completely on every update, so don't keep your own files there. Never send the Storage folder to anybody: it contains your ID and keys.
 
-Кроме основной сборки master администратор может раздавать отдельные ветки с новыми функциями. Тогда рядом с кнопкой «Играть» появляется кнопка «Ветка».
+## Branches
 
-- Нажми её, выбери ветку, потом нажми «Установить». Из похожих сборок лаунчер берёт общие части и докачивает только отличия.
-- Все установленные ветки лежат отдельно, переключение ничего не перекачивает. Настройки игры у них общие.
-- «Удалить» убирает ветку только с твоего компьютера и освобождает место.
-- Если администратор закрыл ветку, установленная игра остаётся, но обновлений больше не будет.
+Besides the main build, master, the administrator can share separate branches with new features. Then a "Branch" button appears next to "Play".
 
-Играйте вместе на одной и той же ветке и версии.
+- Press it, choose a branch, then press "Install". The launcher takes the matching parts from similar builds and downloads only the differences.
+- Installed branches are stored separately, switching downloads nothing. The game settings are shared by all of them.
+- "Remove" deletes a branch only from your computer and frees the space.
+- If the administrator closes a branch, the installed game stays but gets no more updates.
 
-## Паблишеру
+To play together, use the same branch and version.
 
-Во вкладке «Публикация» выбери готовую папку игры с BigDig.exe, укажи версию и описание, нажми «Опубликовать». Не закрывай лаунчер, пока не появится «Сборка опубликована». Сборку подписывает компьютер администратора, поэтому он тоже должен быть включён.
+## For publishers
 
-Поле «Ветка» решает, куда попадёт сборка. master получают все как основную игру, новое название создаёт новую ветку рядом с ней. Кнопка ▾ показывает уже созданные ветки.
+On the "Publishing" tab choose the finished game folder with BigDig.exe, enter a version and a description, and press "Publish". Don't close the launcher until it says "The build is published". The administrator's computer signs the build, so it must be on too.
 
-Во вкладке «Команда» видно, кто в сети и у кого какая сборка. Менять список может только администратор.
+The "Branch" field decides where the build goes. Everybody gets master as the main game, a new name creates a new branch next to it. The ▾ button shows the existing branches.
 
-## Администратору
+The "Team" tab shows who is online and who has which build. Only the administrator can change the list.
 
-1. Профиль → «Архив игрока» создаёт BigDigLauncher.zip для твоей команды. Один архив подходит всем.
-2. Попроси у игрока ID из его профиля. Команда → «+ Добавить»: вставь ID, укажи имя и роль. Кнопка «Изменить» меняет имя и роль или удаляет человека.
-3. Во вкладке «Публикация» выпусти сборку. Держи лаунчер открытым, пока её скачивают.
-4. Ненужную ветку закрывай так: Игра → «Ветка» → «Закрыть». Она пропадёт из раздачи и освободит место на твоём диске.
+## For the administrator
 
-Ветки видны игрокам с лаунчером 0.4.0 и новее. Старые лаунчеры получают только master.
+1. Profile → "Player archive" creates a BigDigLauncher.zip for your team. One archive works for everybody.
+2. Ask the player for the ID from their profile. Team → "+ Add": paste the ID, enter a name and a role. The "Edit" button changes the name and the role or removes the person.
+3. Publish a build on the "Publishing" tab. Keep the launcher open while others download it.
+4. To close a branch you no longer need: Game → "Branch" → "Close". It is no longer shared and frees the space on your disk.
 
-Что значит колонка «Сборка»:
+Players need launcher 0.4.0 or newer to see branches. Older launchers get only master.
 
-- номер и «последняя»: стоит свежая сборка;
-- номер и «устарела»: стоит старая;
-- «Скачивает 43%»: скачивает прямо сейчас;
-- «Не скачана»: лаунчер есть, игры нет;
-- «Нет данных»: человек ещё не подключался или у него старый лаунчер 0.2.
+What the "Build" column means:
 
-Для тех, кто не в сети, показано последнее известное состояние.
+- a number and "latest": the newest build is installed;
+- a number and "outdated": an older one is installed;
+- "Downloading 43%": it is being downloaded right now;
+- "Not downloaded": the launcher is there, the game is not;
+- "No data": the person has never connected or uses the old launcher 0.2.
 
-Роль паблишера давай только тем, кому доверяешь: их сборки уходят всей команде без твоего подтверждения. Если удалить человека, новые сборки он не получит, но скачанная игра у него останется.
+The launcher version is written under the name. A yellow one is older than yours, so that person should update.
 
-Сделай копию файлов Storage/private.xml, Storage/settings.xml и папки Storage/Transport. Без них придётся заново собирать команду. Папку Storage никому не отправляй.
+For people who are offline you see the last known state.
 
-VPN на компьютере администратора часто мешает: он может закрыть домашнюю сеть или пустить раздачу в обход, медленнее. На время раздачи сборки лучше его выключить.
+Give the publisher role only to people you trust: their builds go to the whole team without your confirmation. A removed person gets no new builds but keeps the downloaded game.
 
-## Обновление лаунчера
+Make a backup of Storage/private.xml, Storage/settings.xml and the Storage/Transport folder. Without them you would have to build the team again. Never send the Storage folder to anybody.
 
-Когда выходит новая версия, сверху на вкладке «Игра» появляется полоса «Вышел лаунчер…». Нажми «Обновить»: лаунчер скачает новую версию с GitHub, заменит себя и откроется снова. ID, команда и игра останутся, прерванная закачка продолжится. Кнопка «Позже» убирает полосу до следующего запуска.
+A VPN on the administrator's computer often gets in the way: it may block the home network or send the traffic a longer, slower way. It is better to turn it off while a build is being shared.
 
-Лаунчеры до версии 0.3.2 новых версий не видят, их нужно один раз обновить вручную. Скачай BigDigLauncher.zip с https://github.com/Broke-friends/BeerDig-launcher/releases/latest, закрой старый лаунчер и замени BigDigLauncher.exe в той же папке, где лежит Storage. Администратор, у которого был BigDigPublisher.exe, кладёт новый файл рядом с ним и дальше запускает только его.
+## Launcher updates
 
-## Прочее
+When a new version comes out, a bar "New launcher…" appears at the top of the "Game" tab. Press "Update": the launcher downloads the new version from GitHub, replaces itself and opens again. Your ID, the team and the game stay, and an interrupted download continues. "Later" hides the bar until the next start.
 
-Нужны Windows x64 и .NET Framework 4.8. Получай архив только от своего администратора.
+Launchers older than 0.3.2 don't see new versions and have to be updated by hand once. Download BigDigLauncher.zip from https://github.com/Broke-friends/BeerDig-launcher/releases/latest, close the old launcher and replace BigDigLauncher.exe in the folder that contains Storage.
 
-Файлы передаёт Syncthing 2.2.0. Компьютеры находят друг друга через его серверы, им видны IP и ID. Если прямого соединения нет, данные идут зашифрованными через посредника. Лицензия и авторы лежат в Engine, исходный код: https://github.com/syncthing/syncthing/tree/v2.2.0
+## Other
+
+You need Windows x64 and .NET Framework 4.8. Accept the archive only from your administrator.
+
+Files are transferred by Syncthing 2.2.0. The computers find each other through its servers, which see their IP addresses and IDs. Without a direct connection the data goes encrypted through a relay. The license and the authors are in the Engine folder, the source code: https://github.com/syncthing/syncthing/tree/v2.2.0

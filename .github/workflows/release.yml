@@ -64,11 +64,11 @@ jobs:
           $built = (Get-Item dist/BigDigLauncher/BigDigLauncher.exe).VersionInfo.FileVersion
           if ($built -ne $env:VERSION) { throw "Wrong version of the program: $built" }
           $notes = @(
-            'Если лаунчер уже 0.3.2 или новее, нажми «Обновить» на вкладке «Игра». Иначе скачай **BigDigLauncher.zip**, закрой лаунчер и замени `BigDigLauncher.exe` в той же папке, где лежит `Storage`.'
+            'If your launcher is 0.3.2 or newer, press **Update** on the Game tab. Otherwise download **BigDigLauncher.zip**, close the launcher and replace `BigDigLauncher.exe` in the folder that contains `Storage`.'
             ''
-            'Новому игроку нужен архив от администратора команды: Профиль → Архив игрока.'
+            'New players need an archive from the administrator of their team: Profile → Player archive.'
             ''
-            '## Изменения'
+            '## Changes'
             ''
             git log --no-merges --format='- %s' "$env:LAST..HEAD"
           )

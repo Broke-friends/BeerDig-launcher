@@ -58,7 +58,7 @@ sealed partial class Station : IDisposable {
     }
     static void Clean(string dir){
         if(!Directory.Exists(dir))return;
-        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException("Недопустимая ссылка в "+dir);
+        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException(L("Недопустимая ссылка в ","Links are not allowed: ")+dir);
         foreach(string sub in Directory.GetDirectories(dir))Clean(sub);
         foreach(string file in Directory.GetFiles(dir))File.Delete(file);
         Directory.Delete(dir);
@@ -84,9 +84,9 @@ sealed partial class Station : IDisposable {
         }finally{held.Remove(target);Sync();}
     }
     static IEnumerable<string> Walk(string dir){
-        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException("Ссылка в сборке "+dir);
+        if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException(L("Ссылка в сборке ","The build contains a link: ")+dir);
         foreach(string f in Directory.GetFiles(dir)){
-            if((File.GetAttributes(f)&FileAttributes.ReparsePoint)!=0)throw new IOException("Ссылка в сборке "+f);
+            if((File.GetAttributes(f)&FileAttributes.ReparsePoint)!=0)throw new IOException(L("Ссылка в сборке ","The build contains a link: ")+f);
             yield return f;
         }
         foreach(string sub in Directory.GetDirectories(dir)){
@@ -96,21 +96,21 @@ sealed partial class Station : IDisposable {
         }
     }
     static string Safe(string root,string relative){
-        if(string.IsNullOrEmpty(relative)||relative.Split('\\').Any(s=>s==""||s=="."||s==".."||s.IndexOfAny(Path.GetInvalidFileNameChars())>=0||s.EndsWith(".")||s.EndsWith(" ")))throw new IOException("Недопустимый путь");
+        if(string.IsNullOrEmpty(relative)||relative.Split('\\').Any(s=>s==""||s=="."||s==".."||s.IndexOfAny(Path.GetInvalidFileNameChars())>=0||s.EndsWith(".")||s.EndsWith(" ")))throw new IOException(L("Недопустимый путь","Invalid path"));
         return Path.Combine(root,relative);
     }
     static void RequireGame(string dir){
         foreach(var f in new[]{"BigDig.exe","UnityPlayer.dll",@"BigDig_Data\globalgamemanagers"})
-            if(!File.Exists(Path.Combine(dir,f)))throw new IOException("Нужна папка готовой игры. Отсутствует "+f);
+            if(!File.Exists(Path.Combine(dir,f)))throw new IOException(L("Нужна папка готовой игры. Отсутствует ","Choose the folder of a finished game. Missing: ")+f);
     }
     public void Publish(string source,string version,string notes,string branch=MainName){
-        if(!CanPublish)throw new InvalidOperationException("Нет права публикации");
+        if(!CanPublish)throw new InvalidOperationException(L("Нет права публикации","You have no right to publish"));
         source=Path.GetFullPath(source).TrimEnd('\\')+"\\";
-        if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Выбери отдельную папку билда");
+        if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException(L("Выбери отдельную папку билда","Choose a separate folder with the build"));
         RequireGame(source);
-        if(string.IsNullOrWhiteSpace(version)||version.Length>48)throw new IOException("Укажи версию до 48 знаков");
+        if(string.IsNullOrWhiteSpace(version)||version.Length>48)throw new IOException(L("Укажи версию до 48 знаков","Enter a version of up to 48 characters"));
         branch=BranchName(branch);
-        if(branch!=MainName&&!Host&&!Branching)throw new IOException("У администратора старый лаунчер, он умеет раздавать только "+MainName);
+        if(branch!=MainName&&!Host&&!Branching)throw new IOException(L("У администратора старый лаунчер, он умеет раздавать только ","The administrator has an old launcher that can only share ")+MainName);
         var files=Walk(source).ToArray();
         RequireSpace(files.Sum(f=>new FileInfo(f).Length));
         var place=Host?FindOrCreate(branch):null;
@@ -121,10 +121,10 @@ sealed partial class Station : IDisposable {
         int i=0;
         foreach(string file in files){
             string rel=file.Substring(source.Length);
-            if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException("Лишний файл "+rel);
+            if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException(L("Лишний файл ","Unexpected file ")+rel);
             string dest=Safe(next,rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
-            Report("Подготовка   "+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
+            Report(L("Подготовка   ","Preparing   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
             File.Copy(file,dest);
             File.SetAttributes(dest,FileAttributes.Normal);
             doc.Add(new XElement("file",new XAttribute("name",rel),new XAttribute("bytes",new FileInfo(dest).Length),new XAttribute("hash",Digest(dest))));
@@ -147,14 +147,14 @@ sealed partial class Station : IDisposable {
     public XElement Read(string dir){
         string path=Path.Combine(dir,Manifest);
         if(!File.Exists(path))return null;
-        if(new FileInfo(path).Length>16777216)throw new IOException("Слишком большой манифест");
+        if(new FileInfo(path).Length>16777216)throw new IOException(L("Слишком большой манифест","The file list is too large"));
         var signed=XElement.Load(path);
         string key=(string)signed.Element("public");
-        if(Fingerprint(key)!=Pin)throw new IOException("Другой издатель. Проверь код приглашения.");
+        if(Fingerprint(key)!=Pin)throw new IOException(L("Другой издатель. Проверь код приглашения.","Another publisher. Check the invitation."));
         var data=Convert.FromBase64String((string)signed.Element("data"));
         using(var rsa=Rsa()){
             rsa.FromXmlString(key);
-            if(!rsa.VerifyData(data,"SHA256",Convert.FromBase64String((string)signed.Element("signature"))))throw new IOException("Подпись сборки неверна");
+            if(!rsa.VerifyData(data,"SHA256",Convert.FromBase64String((string)signed.Element("signature"))))throw new IOException(L("Подпись сборки неверна","The signature of the build is wrong"));
         }
         var doc=XElement.Parse(Encoding.UTF8.GetString(data));
         return doc;
@@ -165,23 +165,23 @@ sealed partial class Station : IDisposable {
         if(!Host)SetDownload(b,false);
         RequireClosedGame(b);
         XElement doc=Build(b,b.Cache),previous=Build(b,b.Game);
-        if(doc==null)throw new IOException("Сборка ещё не получена");
-        if(previous!=null&&(long)previous.Attribute("revision")>(long)doc.Attribute("revision"))throw new IOException("Получена устаревшая версия");
+        if(doc==null)throw new IOException(L("Сборка ещё не получена","The build has not been received yet"));
+        if(previous!=null&&(long)previous.Attribute("revision")>(long)doc.Attribute("revision"))throw new IOException(L("Получена устаревшая версия","An older version was received"));
         string next=b.Game+".next";Clean(next);Directory.CreateDirectory(next);
         int i=0;var files=doc.Elements("file").ToArray();
         foreach(var f in files){
             var rel=(string)f.Attribute("name");
             var dest=Safe(next,rel);
             var input=Safe(b.Cache,rel);
-            Report("Проверка   "+(++i)+" / "+files.Length+"   "+Path.GetFileName(dest));
+            Report(L("Проверка   ","Checking   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(dest));
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
             if(File.Exists(input))Link(input,dest);
             if(File.Exists(dest)&&Digest(dest)==(string)f.Attribute("hash"))continue;
             Clean(next);
-            if(Host)throw new IOException("Файл "+rel+" повреждён. Опубликуй сборку ещё раз.");
+            if(Host)throw new IOException(L("Файл ","File ")+rel+L(" повреждён. Опубликуй сборку ещё раз."," is damaged. Publish the build again."));
             // Remove only the bad file. The engine notices that and receives it again.
             File.Delete(input);SetDownload(b,true);Repair(b);
-            throw new IOException("Файл "+rel+" повреждён, скачиваем его заново");
+            throw new IOException(L("Файл ","File ")+rel+L(" повреждён, скачиваем его заново"," is damaged, downloading it again"));
         }
         RequireGame(next);
         File.Copy(Path.Combine(b.Cache,Manifest),Path.Combine(next,Manifest));

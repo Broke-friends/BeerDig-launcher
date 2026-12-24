@@ -47,7 +47,7 @@ sealed partial class Station {
     public static string BranchName(string text){
         text=(text??"").Trim();
         if(text==""||text.Equals("master",StringComparison.OrdinalIgnoreCase)||text.Equals("main",StringComparison.OrdinalIgnoreCase))return MainName;
-        if(!Regex.IsMatch(text,@"^[\p{L}\p{N}][\p{L}\p{N} ._/#-]{0,39}$"))throw new IOException("Название ветки: до 40 знаков, буквы, цифры, пробел и . _ / # -");
+        if(!Regex.IsMatch(text,@"^[\p{L}\p{N}][\p{L}\p{N} ._/#-]{0,39}$"))throw new IOException(L("Название ветки: до 40 знаков, буквы, цифры, пробел и . _ / # -","Branch name: up to 40 characters, letters, digits, space and . _ / # -"));
         return text;
     }
     public Branch Find(string name)=>Branches.FirstOrDefault(b=>b.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
@@ -55,7 +55,7 @@ sealed partial class Station {
     // A build is signed for one branch and is not accepted in another one.
     XElement Build(Branch b,string dir){
         var doc=Read(dir);
-        if(doc!=null&&(doc.Name!="release"||((string)doc.Attribute("branch")??"")!=b.Key))throw new IOException("Неверный тип пакета");
+        if(doc!=null&&(doc.Name!="release"||((string)doc.Attribute("branch")??"")!=b.Key))throw new IOException(L("Неверный тип пакета","Wrong package type"));
         return doc;
     }
     void Load(Branch b){
@@ -117,7 +117,7 @@ sealed partial class Station {
     public long FreeSpace{get{try{return new DriveInfo(Path.GetPathRoot(Root)).AvailableFreeSpace;}catch(ArgumentException){return -1;}}} // a network folder
     void RequireSpace(long bytes){
         long free=FreeSpace;
-        if(free>=0&&free<bytes+1073741824)throw new IOException(string.Format("Нужно {0:0.0} ГиБ свободного места, есть {1:0.0}. Удали ненужную ветку.",bytes/1073741824d+1,free/1073741824d));
+        if(free>=0&&free<bytes+1073741824)throw new IOException(string.Format(L("Нужно {0:0.0} ГиБ свободного места, есть {1:0.0}. Удали ненужную ветку.","{0:0.0} GiB of free space needed, {1:0.0} available. Remove a branch you don't need."),bytes/1073741824d+1,free/1073741824d));
     }
     public void SetDownload(bool enable)=>SetDownload(Current,enable);
     public void SetDownload(Branch b,bool enable){
@@ -128,7 +128,7 @@ sealed partial class Station {
             if(!b.Main)Write(Path.Combine(b.Home,"name.txt"),b.Name);
             Write(b.Mark,"1");
         }else File.Delete(b.Mark);
-        b.Download=enable;b.Progress=0;b.Hint="Получаем список файлов…";
+        b.Download=enable;b.Progress=0;b.Hint=L("Получаем список файлов…","Getting the list of files…");
         Inspect();Sync();
     }
     void CleanSoon(string dir){
@@ -138,7 +138,7 @@ sealed partial class Station {
             catch(Exception e) when(attempt<40&&(e is IOException||e is UnauthorizedAccessException)){Thread.Sleep(250);}
     }
     void RequireClosedGame(Branch b){
-        if(System.Diagnostics.Process.GetProcessesByName("BigDig").Any(p=>IsInstalledGame(p,b)))throw new IOException("Сначала закрой BigDig"+(b.Main?"":", запущенный из ветки "+b.Name));
+        if(System.Diagnostics.Process.GetProcessesByName("BigDig").Any(p=>IsInstalledGame(p,b)))throw new IOException(L("Сначала закрой BigDig","Close BigDig first")+(b.Main?"":L(", запущенный из ветки ",", it is running from branch ")+b.Name));
     }
     // Frees the disk of a player. The branch can be downloaded again while it is shared.
     public void Remove(Branch b){

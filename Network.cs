@@ -54,17 +54,17 @@ sealed partial class Station {
     }
     const string EngineHash="E844A794EB7698DD2B9E315117CB3BDF90F79BDD8126BADB77D6DD0E1A047CE8";
     void InitNetwork(){
-        if(Digest(Engine)!=EngineHash)throw new IOException("Повреждён Syncthing 2.2.0");
+        if(Digest(Engine)!=EngineHash)throw new IOException(L("Повреждён Syncthing 2.2.0","Syncthing 2.2.0 is damaged"));
         home=PathIn("Transport");config=Path.Combine(home,"config.xml");
         if(!File.Exists(config)){
-            using(var p=Execute("generate")){if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new IOException("Не удалось создать ID");}
+            using(var p=Execute("generate")){if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new IOException(L("Не удалось создать ID","Could not create an ID"));}
         }
         // The XML device list may be sorted by Syncthing on shutdown.
         var query=new ProcessStartInfo(Engine,"device-id --home=\""+home+"\""){
             WorkingDirectory=Root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
         using(var p=Process.Start(query)){
             var id=p.StandardOutput.ReadToEnd().Trim();
-            if(!p.WaitForExit(15000)||p.ExitCode!=0)throw new IOException("Не удалось прочитать ID устройства.");
+            if(!p.WaitForExit(15000)||p.ExitCode!=0)throw new IOException(L("Не удалось прочитать ID устройства.","Could not read the device ID."));
             Id=RequireId(id);
         }
         XElement[] saved={};
@@ -162,7 +162,7 @@ sealed partial class Station {
         for(int i=0;i<100&&Running;i++){
             try{Request("system/ping",timeout:1500);Events();return;}catch(WebException){Thread.Sleep(120);}
         }
-        Stop();throw new IOException("Не запустилась сеть. Проверь transport.log и ID участников.");
+        Stop();throw new IOException(L("Не запустилась сеть. Проверь transport.log и ID участников.","The network did not start. Check transport.log and the IDs of the team."));
     }
     string Request(string endpoint,string body=null,string method="POST",int timeout=10000){
         var req=(HttpWebRequest)WebRequest.Create(api+endpoint);req.Proxy=null;
@@ -242,15 +242,15 @@ sealed partial class Station {
         long total=Convert.ToInt64(stat["globalBytes"]),left=Convert.ToInt64(stat["needBytes"]);
         bool ready=(string)stat["state"]=="idle"&&Convert.ToInt64(stat["needTotalItems"])==0&&Convert.ToInt64(stat["errors"])==0&&total>0;
         percent=total==0||ready?0:100*(1-(double)left/total);
-        message=ready||total==0?"Получаем список файлов…":string.Format("{0:0.#}%   ·   осталось {1:0.0} МБ",percent,left/1048576d);
-        if(Convert.ToInt64(stat["errors"])>0)message="Ошибка синхронизации, см. transport.log";
+        message=ready||total==0?L("Получаем список файлов…","Getting the list of files…"):string.Format(L("{0:0.#}%   ·   осталось {1:0.0} МБ","{0:0.#}%   ·   {1:0.0} MB left"),percent,left/1048576d);
+        if(Convert.ToInt64(stat["errors"])>0)message=L("Ошибка синхронизации, см. transport.log","Transfer error, see transport.log");
         return ready;
     }
     public void Stop(){
         if(proc==null)return;
         if(Running){
             try{Request("system/shutdown","");}catch(WebException){}
-            if(!proc.WaitForExit(12000))throw new IOException("Сеть ещё завершает запись. Повтори через несколько секунд.");
+            if(!proc.WaitForExit(12000))throw new IOException(L("Сеть ещё завершает запись. Повтори через несколько секунд.","The network is still writing files. Try again in a few seconds."));
         }
         proc.Dispose();proc=null;Linked=false;
     }
