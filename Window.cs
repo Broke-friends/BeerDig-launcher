@@ -18,7 +18,8 @@ class Window:Form {
     readonly Timer timer=new Timer{Interval=2200};
     readonly bool preview;
     bool working,polling,closing,editor;
-    string notice="",selection="",pending="";
+    string notice="",selection="",pending="",postponed="";
+    bool offered;
     int offset,shown,failures;
     Page page;
     Point drag;
@@ -43,7 +44,7 @@ class Window:Form {
         MouseMove+=(o,e)=>{if(Capture&&e.Button==MouseButtons.Left)Location=new Point(Cursor.Position.X-drag.X,Cursor.Position.Y-drag.Y);};
         MouseUp+=(o,e)=>Capture=false;
         KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape&&!working)Go(page==Page.Member?Page.Team:Page.Home);};
-        timer.Tick+=async(o,e)=>await Poll();
+        timer.Tick+=async(o,e)=>{var look=LookForUpdate();await Poll();await look;};
         Shown+=async(o,e)=>{
             Go(Page.Home);
             if(preview)return;
@@ -110,7 +111,11 @@ class Window:Form {
         switch(page){
             case Page.Home:
                 cta=ButtonAt(MainTitle,48,H-109,276,65,MainAction,true,true);cta.Hero=true;
-
+                offered=HasUpdate;
+                if(offered){
+                    ButtonAt("Обновить",612,88,122,36,UpdateLauncher,true);
+                    ButtonAt("Позже",742,88,86,36,()=>{postponed=s.Update;Go(Page.Home);});
+                }
                 break;
             case Page.Profile:
                 ButtonAt("Копировать ID",231,334,250,47,()=>{Clipboard.SetText(s.Id);Say("ID скопирован");},true);
@@ -146,6 +151,23 @@ class Window:Form {
             if(dest.StartsWith(s.Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Выбери другую папку");
             _=Work(()=>s.PackClient(program,dest),"Архив игрока готов");
         }
+    }
+    bool HasUpdate=>s.Update!=""&&s.Update!=postponed;
+    internal static string LaunchArguments=""; // only for the update test
+    DateTime nextLook;
+    async Task LookForUpdate(){
+        if(working||closing||DateTime.UtcNow<nextLook)return;
+        nextLook=DateTime.UtcNow.AddMinutes(30);
+        if(!await Task.Run(()=>s.CheckUpdate()))nextLook=DateTime.UtcNow.AddMinutes(5);
+        if(!working&&!closing&&page==Page.Home&&offered!=HasUpdate)Go(page);
+    }
+    // The new program waits until this one is closed. An unfinished download continues after the restart.
+    async void UpdateLauncher(){
+        if(s.Host&&s.Roster.Any(p=>p.Online&&p.Loading)&&!Confirm("Кто-то сейчас скачивает сборку. Закачка прервётся и продолжится после перезапуска.","Обновить лаунчер?","Обновить"))return;
+        if(!await Work(()=>s.InstallUpdate(),"Перезапускаем лаунчер…"))return;
+        try{Process.Start(new ProcessStartInfo(s.Program,"--after "+Process.GetCurrentProcess().Id+LaunchArguments){WorkingDirectory=Path.GetDirectoryName(s.Program),UseShellExecute=false});}
+        catch(Exception ex){s.UndoUpdate();Say("Не удалось запустить новую версию: "+ex.Message);return;}
+        Close();
     }
     void TeamControls(){
         var list=s.Roster;shown=list.Length;
@@ -280,6 +302,10 @@ class Window:Form {
                 using(var b=new SolidBrush(Art.Amber))g.FillRectangle(b,50,468,(int)Math.Min(270,2.7*s.Progress),5);
             }
             Note(notice.Length>0?notice:prompt,48,432,620);
+            if(offered){
+                Card(312,80,528,52);
+                TextAt("Вышел лаунчер "+s.Update,332,93,274,28,16,true,Art.Amber);
+            }
             return;
         }
         if(page==Page.Profile){
@@ -307,7 +333,7 @@ class Window:Form {
                 using(var b=new SolidBrush(Art.Edge))g.FillEllipse(b,68,y+8,37,37);
                 Art.Person(g,69,y+9,35,Art.Amber);
                 TextAt(p.Name,114,y+3,240,25,16,true);
-                Note(p.Owner?"Управляет командой":Station.Role(p.Editor),114,y+25,240);
+                Note(p.Owner?"Управляет командой":Station.Role(p.Editor)+(string.IsNullOrEmpty(p.App)||p.App==s.App?"":"  ·  лаунчер "+p.App),114,y+25,250);
                 using(var b=new SolidBrush(p.Online?Art.Green:Art.Edge))g.FillEllipse(b,369,y+11,9,9);
                 TextAt(p.Online?"В сети":"Не в сети",384,y+3,170,25,15,false,p.Online?Art.Light:Art.Dim);
                 Note(p.Owner&&s.Host?"этот компьютер":p.Online?p.Link:p.Seen.Year>2000?"видели "+p.Seen.ToLocalTime().ToString("dd.MM HH:mm"):"подключений не было",384,y+25,176);
@@ -366,6 +392,10 @@ class Window:Form {
     [STAThread] static void Main(string[] args){
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         string dir=AppDomain.CurrentDomain.BaseDirectory;
+        // After an update the previous version closes itself, then its file can be removed.
+        int after=Array.IndexOf(args,"--after");
+        if(after>=0)try{using(var previous=Process.GetProcessById(int.Parse(args[after+1])))previous.WaitForExit(60000);}catch(ArgumentException){}
+        try{File.Delete(Application.ExecutablePath+".old");}catch(IOException){}catch(UnauthorizedAccessException){}
         int demo=Array.IndexOf(args,"--ui-test");bool test=demo>=0;string role=test?args[demo+1]:"";
         string root=Path.Combine(dir,test?"Preview-"+role:"Storage"),team=Path.Combine(dir,"team.txt");
         // The signing key exists only on the owner's computer, so it decides who manages the team.
@@ -410,6 +440,7 @@ class Window:Form {
         title("Обновить","Update action");shot("update");
         installed=new XElement("release",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"));
         title("Играть","Play action");shot("play");
+        Controls.OfType<ActionKey>().Single(b=>b.Text=="Позже").PerformClick();if(offered)throw new Exception("Postponed update");
         profile.PerformClick();if(page!=Page.Profile)throw new Exception("Profile menu");shot("profile");
         var tabs=Controls.OfType<ActionKey>().Where(b=>b.Plain).Select(b=>b.Text).ToArray();
         if(string.Join(",",tabs)!=(role=="player"?"":"Игра,Команда,Публикация"))throw new Exception("Tabs of "+role+": "+string.Join(",",tabs));

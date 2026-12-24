@@ -52,8 +52,9 @@ sealed partial class Station {
         info.EnvironmentVariables["STNOUPGRADE"]="1";
         return Process.Start(info);
     }
+    const string EngineHash="E844A794EB7698DD2B9E315117CB3BDF90F79BDD8126BADB77D6DD0E1A047CE8";
     void InitNetwork(){
-        if(Digest(Engine)!="E844A794EB7698DD2B9E315117CB3BDF90F79BDD8126BADB77D6DD0E1A047CE8")throw new IOException("Повреждён Syncthing 2.2.0");
+        if(Digest(Engine)!=EngineHash)throw new IOException("Повреждён Syncthing 2.2.0");
         home=PathIn("Transport");config=Path.Combine(home,"config.xml");
         if(!File.Exists(config)){
             using(var p=Execute("generate")){if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new IOException("Не удалось создать ID");}
@@ -139,7 +140,7 @@ sealed partial class Station {
             x.AddFirst(f);
         }
         opt.SetElementValue("urAccepted","-1");opt.SetElementValue("autoUpgradeIntervalH","0");
-        opt.SetElementValue("maxSendKbps",Limit);
+        opt.SetElementValue("maxSendKbps",Limit);opt.SetElementValue("limitBandwidthInLan",Local?"true":"false");
         opt.SetElementValue("natEnabled","false");
         foreach(string field in new[]{"localAnnounceEnabled","globalAnnounceEnabled","relaysEnabled"})opt.SetElementValue(field,Local?"false":"true");
         opt.Elements("listenAddress").Remove();
@@ -207,6 +208,12 @@ sealed partial class Station {
             if(sessions.TryGetValue(peer,out var known)&&known!=name&&Watchdog&&Peers.ContainsKey(peer)){sessions.Remove(peer);Heals++;Redial(peer);}
             else sessions[peer]=name;
         }
+    }
+    // A player's engine reports the finished part of large files only for the folders that were running when it
+    // received our folder list. The download starts later, so send the list again. Reopening one small folder does it.
+    void Announce(string peer){
+        held.Add(Badge(peer));
+        try{Sync();}finally{held.Remove(Badge(peer));Sync();}
     }
     void Redial(string peer){
         Request("system/pause?device="+peer,"");Thread.Sleep(400);

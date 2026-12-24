@@ -15,7 +15,7 @@ using System.Xml.Linq;
 
 namespace BigDig {
 sealed partial class Station : IDisposable {
-    public const string AppVersion="0.3.0";
+    public const string AppVersion="0.3.2";
     public readonly bool Host;
     public readonly string Root, Engine, Cache, Game;
     public string Id, Pin, Publisher;

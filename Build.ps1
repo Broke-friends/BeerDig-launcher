@@ -39,7 +39,7 @@ try {
 } finally {$writer.Dispose();$buffer.Dispose();$graphics.Dispose();$bmp.Dispose();$logo.Dispose()}
 function New-BigDigBinary($name,$kind,$entry,$main){
     $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs Release.cs Network.cs Theme.cs Team.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs Release.cs Network.cs Theme.cs Team.cs Update.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
 $folder='BigDigLauncher'
@@ -69,11 +69,16 @@ try {
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together.
-    $jobs=foreach($part in 'live','window','ghost','ghost-old'){
+    $jobs=foreach($part in 'live','window','progress','update','ghost','ghost-old'){
         Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
     }
     foreach($job in $jobs){$null=$job.Handle}
     $jobs | Wait-Process
-    foreach($part in 'live','window','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
+    foreach($part in 'live','window','progress','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
     if($jobs | Where-Object ExitCode -ne 0){throw 'Network test failed'}
+    # The program started by the update test opens its pages after the test has ended.
+    $player="$work/$(Get-Content "$work/update.txt" -TotalCount 1)/player"
+    for($i=0;$i -lt 40 -and !(Test-Path "$player/player-play.png");$i++){Start-Sleep -Milliseconds 500}
+    if(!(Test-Path "$player/player-play.png") -or (Test-Path "$player/BigDigLauncher.exe.old") -or (Test-Path "$player/error.txt")){throw 'The updated launcher did not start'}
+    'OK the updated launcher started and removed the old file'
 }

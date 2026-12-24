@@ -131,12 +131,13 @@ sealed partial class Station {
     internal void Preview(string role){
         Linked=true;
         Offer=new XElement("offer",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"),new XAttribute("size",2190433321L));
+        Update="0.4.0";
         if(role!="owner"){Name="Игрок";Grant=role=="editor"?Guid.NewGuid().ToString("N"):"";}
         Roster=new[]{
             new Player{Name="Администратор",Owner=true,Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2},
             new Player{Name="Игрок 1",Editor=true,Online=true,Known=true,Version="2026.12.24-1304",Revision=2,Link="домашняя сеть"},
             new Player{Name="Игрок 2",Online=true,Known=true,Loading=true,Percent=43,Version="2026.12.22-1910",Revision=1,Link="напрямую"},
-            new Player{Name="Игрок 3",Known=true,Version="2026.12.22-1910",Revision=1,Seen=new DateTime(2026,12,23,21,40,0,DateTimeKind.Local)},
+            new Player{Name="Игрок 3",App="0.3.0",Known=true,Version="2026.12.22-1910",Revision=1,Seen=new DateTime(2026,12,23,21,40,0,DateTimeKind.Local)},
             new Player{Name="Игрок 4",Online=true,Known=true,Link="через посредника"},
             new Player{Name="Игрок 5"},
         };
@@ -168,7 +169,7 @@ sealed partial class Station {
         ownVersion=Version(game);ownRevision=Revision(game);
         if(Host)return;
         string path=Path.Combine(PathIn("State"),StateFile);
-        string text=new XElement("state",new XAttribute("app",AppVersion),new XAttribute("version",ownVersion),
+        string text=new XElement("state",new XAttribute("app",App),new XAttribute("version",ownVersion),
             new XAttribute("revision",ownRevision),new XAttribute("loading",Download)).ToString();
         Directory.CreateDirectory(PathIn("State"));
         if(!File.Exists(path)||File.ReadAllText(path)!=text)Write(path,text);
@@ -189,6 +190,7 @@ sealed partial class Station {
             }
         }catch(Exception e) when(e is IOException||e is XmlException||e is FormatException||e is OverflowException||e is ArgumentNullException||e is UnauthorizedAccessException){}
     }
+    readonly HashSet<string> announced=new HashSet<string>();
     void Survey(Dictionary<string,object> connections){
         if(!Host)return;
         var seen=connections==null?null:Get("stats/device");
@@ -203,6 +205,8 @@ sealed partial class Station {
                 if(connections.TryGetValue(p.Id,out var item)&&item is Dictionary<string,object> link&&(bool)link["connected"]){
                     p.Online=true;
                     p.Link=((string)link["type"]).StartsWith("relay")?"через посредника":(bool)link["isLocal"]?"домашняя сеть":"напрямую";
+                    if(!p.Loading)announced.Remove(p.Id);
+                    else if(announced.Add(p.Id))Announce(p.Id);
                     if(p.Loading)p.Percent=Convert.ToDouble(Get("db/completion?folder="+Folder+"&device="+p.Id)["completion"]);
                 }
                 if(seen.TryGetValue(p.Id,out var row)&&DateTime.TryParse((string)((Dictionary<string,object>)row)["lastSeen"],CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal,out var when)&&when.Year>2000)p.Seen=when;

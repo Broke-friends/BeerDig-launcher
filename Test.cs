@@ -9,7 +9,7 @@ using System.Windows.Forms;
 using System.IO.Compression;
 using System.Collections.Generic;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|window|ghost|ghost-old|relay|relay-old
+// Test.exe <syncthing.exe> live|window|progress|update|ghost|ghost-old|relay|relay-old|github
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -35,6 +35,9 @@ class Check {
         try{
             if(mode=="live")Live(engine);
             else if(mode=="window")Windows(engine);
+            else if(mode=="progress")Slow(engine);
+            else if(mode=="update")Renew(engine);
+            else if(mode=="github")GitHub(engine);
             else if(mode=="full")Full(engine,args[2]);
             else if(mode.StartsWith("ghost"))Ghost(engine,mode=="ghost");
             else if(mode.StartsWith("relay"))Relay(engine,mode=="relay");
@@ -105,8 +108,8 @@ class Check {
         // DoEvents removes the automatic context, then "await" would continue on another thread.
         WindowsFormsSynchronizationContext.AutoInstall=false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-        using(var owner=new Station("a",true,engine){Local=true,Port=34341})
-        using(var player=new Station("b",false,engine){Local=true,Port=34342})
+        using(var owner=new Station("a",true,engine){Local=true,Port=34341,Latest="http://127.0.0.1:1/"})
+        using(var player=new Station("b",false,engine){Local=true,Port=34342,Latest="http://127.0.0.1:1/"})
         using(var boss=new Window(owner,false))using(var guest=new Window(player,false)){
             var asked=new List<string>();Window.Answer=title=>{asked.Add(title);return true;};
             var bytes=new byte[4*1024*1024];new Random(5).NextBytes(bytes);Game("src",bytes);
@@ -134,6 +137,83 @@ class Check {
             CheckThat(string.Join(",",asked)=="Опубликовать сборку?,Дать права паблишера?,Опубликовать сборку?","dialogs: "+string.Join(",",asked));
             foreach(var w in new[]{guest,boss}){w.Close();until(()=>!w.Visible,"window closed");}
             CheckThat(!owner.Running&&!player.Running,"network stopped with the windows");
+        }
+    }
+    // Answers like GitHub: the description of the latest release and its archive.
+    sealed class FakeGitHub {
+        public string Tag,Url,Digest;public byte[] Zip;
+        public FakeGitHub(int port){
+            var listener=new TcpListener(IPAddress.Loopback,port);listener.Start();
+            new Thread(()=>{while(true)using(var client=listener.AcceptTcpClient())try{
+                var stream=client.GetStream();var reader=new StreamReader(stream);string first=reader.ReadLine();while(!string.IsNullOrEmpty(reader.ReadLine())){}
+                byte[] body=first.Contains(".zip")?Zip:System.Text.Encoding.UTF8.GetBytes("{\"tag_name\":\""+Tag+"\",\"assets\":[{\"name\":\"BigDigLauncher.zip\",\"browser_download_url\":\""+Url+"\",\"digest\":\"sha256:"+Digest+"\"}]}");
+                var head=System.Text.Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: "+body.Length+"\r\nConnection: close\r\n\r\n");
+                stream.Write(head,0,head.Length);stream.Write(body,0,body.Length);
+            }catch(IOException){}}){IsBackground=true}.Start();
+        }
+    }
+    static string Sum(byte[] data){using(var sha=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(sha.ComputeHash(data)).Replace("-","").ToLowerInvariant();}
+    static void Refused(Station s,string name){
+        try{s.InstallUpdate();throw new Exception("accepted: "+name);}catch(IOException e){Console.WriteLine("OK refused: "+name+"   ("+e.Message+")");}
+        CheckThat(!File.Exists(s.Program+".new")&&!File.Exists(s.Program+".old"),"program is untouched");
+    }
+    // The player presses the button and the real program starts instead of the old one.
+    static void Renew(string engine){
+        string built=Path.GetFullPath(@"..\BigDigLauncher\BigDigLauncher.exe"),mine=Path.GetFullPath(@"player\BigDigLauncher.exe"),site="http://127.0.0.1:34381/";
+        Directory.CreateDirectory(@"player\Engine");File.Copy(engine,@"player\Engine\syncthing.exe");File.Copy(built,mine);
+        using(var tail=File.Open(mine,FileMode.Append))tail.WriteByte(1); // the previous version differs from the new one
+        Func<string,string,byte[]> pack=(exe,motor)=>{
+            File.Delete("new.zip");
+            using(var zip=ZipFile.Open("new.zip",ZipArchiveMode.Create)){zip.CreateEntryFromFile(exe,"BigDigLauncher/BigDigLauncher.exe");zip.CreateEntryFromFile(@"..\BigDigLauncher\README.txt","BigDigLauncher/README.txt");zip.CreateEntryFromFile(motor,"BigDigLauncher/Engine/syncthing.exe");}
+            return File.ReadAllBytes("new.zip");
+        };
+        var good=pack(built,engine);
+        var web=new FakeGitHub(34381){Tag="v"+Station.AppVersion,Url=site+"get/BigDigLauncher.zip",Zip=good,Digest=Sum(good)};
+        Application.EnableVisualStyles();WindowsFormsSynchronizationContext.AutoInstall=false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using(var player=new Station(@"player\Storage",false,Path.GetFullPath(@"player\Engine\syncthing.exe")){Local=true,Port=34382,Program=mine,Latest=site+"latest",Downloads=site+"get/"}){
+            CheckThat(player.CheckUpdate()&&player.Update=="","the same version is not offered");
+            player.App="9.0.0";CheckThat(player.CheckUpdate()&&player.Update=="","an older version is not offered");
+            player.App="0.0.1";web.Url="http://127.0.0.1:34381/other/BigDigLauncher.zip";CheckThat(player.CheckUpdate()&&player.Update=="","a file from another address is not offered");
+            web.Url=site+"get/BigDigLauncher.zip";CheckThat(player.CheckUpdate()&&player.Update==Station.AppVersion,"a new version is offered");
+            web.Zip=(byte[])good.Clone();web.Zip[70000]^=1;Refused(player,"changed archive");
+            web.Zip=pack(engine,engine);web.Digest=Sum(web.Zip);player.CheckUpdate();Refused(player,"not a launcher");
+            web.Zip=pack(built,built);web.Digest=Sum(web.Zip);player.CheckUpdate();Refused(player,"another engine");
+            web.Zip=good;web.Digest=Sum(good);web.Tag="v7.7.7";player.CheckUpdate();Refused(player,"version differs from the release");
+            web.Tag="v"+Station.AppVersion;player.Latest="http://127.0.0.1:1/";CheckThat(!player.CheckUpdate(),"no answer is not an error");
+            player.Latest=site+"latest";player.App=Station.AppVersion;player.CheckUpdate();CheckThat(player.Update=="","nothing to install");player.App="0.0.1";
+            using(var guest=new Window(player,false)){
+                guest.StartPosition=FormStartPosition.Manual;guest.Location=new System.Drawing.Point(-16000,-16000);guest.ShowInTaskbar=false;guest.Show();
+                Func<string,ActionKey> find=text=>guest.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled);
+                WaitFor(()=>{Application.DoEvents();return find("Обновить")!=null&&find("Позже")!=null;},"the window offers the new version",30);guest.Snapshot("bar.png");
+                Window.LaunchArguments=" --ui-test player";find("Обновить").PerformClick();
+                WaitFor(()=>{Application.DoEvents();return !guest.Visible;},"old launcher closed itself",30);
+            }
+            CheckThat(File.ReadAllBytes(mine).SequenceEqual(File.ReadAllBytes(built))&&File.Exists(@"player\README.txt")&&!File.Exists(@"player\Storage\BigDigLauncher.zip"),"player has the new program");
+            CheckThat(File.Exists(mine+".old")&&!File.Exists(@"player\player-play.png"),"new program waits for the old one");
+        }
+    }
+    // The real latest release on GitHub. The program is replaced inside the test folder and is not started.
+    static void GitHub(string engine){
+        string mine=Path.GetFullPath("BigDigLauncher.exe");File.WriteAllText(mine,"previous version");
+        using(var player=new Station("Storage",false,engine){Program=mine,App="0.0.1"}){
+            CheckThat(player.CheckUpdate(),"GitHub answered");CheckThat(player.Update!="","latest release is "+player.Update);
+            player.InstallUpdate();CheckThat(new FileInfo(mine).Length>1000000&&File.ReadAllText(mine+".old")=="previous version","downloaded, checked and replaced");
+        }
+    }
+    // The owner must see the progress inside one large file, and also after a lost connection.
+    static void Slow(string engine){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34371,Limit=12000})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34372}){
+            var bytes=new byte[40*1024*1024];var random=new Random(3);random.NextBytes(bytes);Game("src",bytes);
+            using(var big=File.Create(@"src\BigDig_Data\big.resS"))for(int i=0;i<9;i++){random.NextBytes(bytes);big.Write(bytes,0,bytes.Length);}
+            Meet(owner,tester,"Guest");owner.Member(tester.Id,"Guest",false);owner.Publish("src","1","");owner.Start();tester.Start();
+            WaitFor(()=>{owner.Poll();tester.Poll();return tester.Linked&&Station.Version(tester.Offer)=="1";},"build is offered");
+            owner.Drops=tester.Drops=0;tester.SetDownload(true);
+            Func<double> gap=()=>{owner.Poll();if(tester.Poll()=="apply")throw new Exception("downloaded too early");double own=tester.Progress,seen=Row(owner,"Guest").Percent;Console.WriteLine("   player "+own.ToString("0")+"%, owner sees "+seen.ToString("0")+"%");return own>30?Math.Abs(own-seen):100;};
+            WaitFor(()=>{Thread.Sleep(1500);return gap()<18;},"owner sees the progress inside a large file",30);
+            CheckThat(owner.Drops+tester.Drops+owner.Heals+tester.Heals==0,"no connection was lost");
+            WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"downloaded",60);
         }
     }
     // A real build of several gigabytes. The connection must survive the long checks of files.
