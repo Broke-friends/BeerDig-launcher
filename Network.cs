@@ -36,31 +36,35 @@ sealed partial class Station {
         if(!File.Exists(config)){
             using(var p=Execute("generate")){if(!p.WaitForExit(20000)||p.ExitCode!=0)throw new IOException("Не удалось создать ID");}
         }
-        Id=(string)XElement.Load(config).Element("device").Attribute("id");
+        // The XML device list may be sorted by Syncthing on shutdown.
+        var query=new ProcessStartInfo(Engine,"device-id --home=\""+home+"\""){
+            WorkingDirectory=Root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+        using(var p=Process.Start(query)){
+            var id=p.StandardOutput.ReadToEnd().Trim();
+            if(!p.WaitForExit(15000)||p.ExitCode!=0)throw new IOException("Не удалось прочитать ID устройства.");
+            Id=RequireId(id);
+        }
         if(File.Exists(PathIn("settings.xml"))){
             var x=XElement.Load(PathIn("settings.xml"));
             if(!Host){Pin=(string)x.Attribute("pin");Publisher=(string)x.Attribute("host");}
             Limit=(int)x.Attribute("limit");
-            foreach(var p in x.Elements("peer"))Peers.Add((string)p.Attribute("id"),p.Value);
+            foreach(var p in x.Elements("peer")){
+                string id=(string)p.Attribute("id");
+                if(!Host&&id!=Publisher)continue;
+                Peers.Add(id,p.Value);
+                string grant=(string)p.Attribute("grant");
+                if(Host&&Guid.TryParseExact(grant,"N",out _)){
+                    grants[id]=grant;receipts[id]=(string)p.Attribute("receipt")??"";
+                }
+            }
         }
-    }
-    public void Save(){
-        new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),
-            Peers.Select(p=>new XElement("peer",new XAttribute("id",p.Key),p.Value))).Save(PathIn("settings.xml"));
-    }
-    public void Pair(string code,string name){
-        var parts=code.Trim().ToUpperInvariant().Split('.');
-        string id=parts[0];
-        if(!Regex.IsMatch(id,@"^[A-Z2-7]{7}(-[A-Z2-7]{7}){7}$")||id==Id)throw new IOException("Нужен ID другого устройства");
-        if(!Host&&parts.Length==2){
-            if(!Regex.IsMatch(parts[1],"^[0-9A-F]{64}$"))throw new IOException("Неверное приглашение");
-            if(!string.IsNullOrEmpty(Pin)&&(Pin!=parts[1]||Publisher!=id))throw new IOException("Издатель уже назначен");
-            Pin=parts[1];Publisher=id;name="BigDig";
-        }else if(parts.Length!=1||(!Host&&string.IsNullOrEmpty(Publisher)))throw new IOException("Вставь код издателя целиком");
-        Peers[id]=string.IsNullOrWhiteSpace(name)?id.Substring(0,7):name.Trim();Save();
+        Download=!Host&&File.Exists(PathIn("downloading"));
+        LoadBadge();
     }
     public void Start(){
-        if(Running||Peers.Count==0)return;
+        if(Running)return;
+        if(Host)WriteProfiles();
+        if(Peers.Count==0)return;
         XElement x=XElement.Load(config),def=x.Element("defaults"),opt=x.Element("options"),gui=x.Element("gui");
         string addr="127.0.0.1:"+AvailablePort();
         api="http://"+addr+"/rest/";token=(string)gui.Element("apikey");
@@ -79,15 +83,21 @@ sealed partial class Station {
             var device=new XElement(def.Element("device"));
             device.SetAttributeValue("id",id);device.SetAttributeValue("name",Peers[id]);
             device.SetElementValue("address",Local?"tcp://127.0.0.1:"+Loopback[id]:"dynamic");
+            if(!Local&&!Host)device.Add(new XElement("address","tcp://127.0.0.1:22000"));
             x.Add(device);
         }
         x.AddFirst(folder);
+        AddShares(x,def,folder);
         opt.SetElementValue("urAccepted","-1");opt.SetElementValue("autoUpgradeIntervalH","0");
         opt.SetElementValue("maxSendKbps",Limit);
         opt.SetElementValue("natEnabled","false");
         foreach(string field in new[]{"localAnnounceEnabled","globalAnnounceEnabled","relaysEnabled"})opt.SetElementValue(field,Local?"false":"true");
         opt.Elements("listenAddress").Remove();
-        opt.Add(new XElement("listenAddress",Local?"tcp://127.0.0.1:"+Port:"default"));
+        if(Local||Host)opt.Add(new XElement("listenAddress",Local?"tcp://127.0.0.1:"+Port:"default"));
+        else{
+            opt.Add(new XElement("listenAddress","tcp://0.0.0.0:0"),new XElement("listenAddress","quic://0.0.0.0:0"),
+                new XElement("listenAddress","dynamic+https://relays.syncthing.net/endpoint"));
+        }
         x.Save(config);
         proc=Execute("serve --no-browser --no-restart --no-upgrade --log-file=transport.log");
         for(int i=0;i<100&&Running;i++){
@@ -119,7 +129,7 @@ sealed partial class Station {
             lines.Add(p.Value+"   "+s);
         }
         message=string.Join(Environment.NewLine,lines);
-        if(!Host)message=string.Format("{0:0.#}%   ·   осталось {1:0.0} МБ    {2}    ",percent,left/1048576d,stat["state"])+message;
+        if(!Host)message=string.Format("{0:0.#}%   ·   осталось {1:0.0} МБ",percent,left/1048576d);
         if(Convert.ToInt64(stat["errors"])>0)message="Ошибка синхронизации, см. transport.log";
         return ready;
     }

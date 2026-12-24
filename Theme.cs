@@ -17,69 +17,45 @@ static class Art {
             g.FillPath(b,path);g.DrawPath(pen,path);
         }
     }
-    public static Bitmap Banner(bool publisher){
-        Bitmap img=new Bitmap(960,158);
-        using(var g=Graphics.FromImage(img)){
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var sky=new LinearGradientBrush(new Rectangle(0,0,960,158),C(0x663f45),C(0xffb851),90f))g.FillRectangle(sky,0,0,960,158);
-            using(var sun=new SolidBrush(C(0xffdf8b)))g.FillEllipse(sun,550,33,99,99);
-            var rng=new Random(14);
-            for(int i=0;i<36;i++){
-                using(var cloud=new SolidBrush(Color.FromArgb(23,255,213,154)))g.FillEllipse(cloud,rng.Next(930),rng.Next(82),rng.Next(32,179),rng.Next(1,5));
+    public static Bitmap Resource(string name){
+        using(var stream=typeof(Art).Assembly.GetManifestResourceStream(name))
+        using(var img=Image.FromStream(stream))return new Bitmap(img);
+    }
+    public static Bitmap Landscape(int width,int height,bool dim){
+        var bitmap=new Bitmap(width,height);
+        using(var g=Graphics.FromImage(bitmap))
+        using(var photo=Resource("Valley.png")){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            float scale=Math.Max((float)width/photo.Width,(float)height/photo.Height);
+            int w=(int)Math.Ceiling(photo.Width*scale),h=(int)Math.Ceiling(photo.Height*scale);
+            g.DrawImage(photo,(width-w)/2,(height-h)/2,w,h);
+            var area=new Rectangle(0,0,width,height);
+            using(var fade=new LinearGradientBrush(area,Color.FromArgb(156,9,15,16),Color.FromArgb(0,9,15,16),0f))g.FillRectangle(fade,area);
+            using(var fade=new LinearGradientBrush(area,Bg,Bg,90f)){
+                var dark=Color.FromArgb(11,17,18);
+                fade.InterpolationColors=new ColorBlend{Positions=new[]{0f,.19f,.56f,1f},
+                    Colors=new[]{Color.FromArgb(183,dark),Color.FromArgb(0,dark),Color.FromArgb(0,dark),Color.FromArgb(230,dark)}};
+                g.FillRectangle(fade,area);
             }
-            for(int j=0;j<3;j++){
-                using(var b=new SolidBrush(new[]{C(0xb46746),C(0x71423a),C(0x402e30)}[j])){
-                    for(int i=0;i<960;i+=3){
-                        int y=93+j*22+(int)(15*Math.Sin(i*.021+3*j)+8*Math.Cos(i*.042+j)+4*Math.Sin(i*.09));
-                        g.FillRectangle(b,i,y,4,162-y);
-                        if(j>0&&rng.Next(3)==0){
-                            int h=rng.Next(6,23);
-                            g.FillPolygon(b,new[]{new Point(i-4,y+3),new Point(i,y-h),new Point(i+4,y+3)});
-                        }
-                    }
-                }
-            }
-            using(var dark=new SolidBrush(Bg)){
-                Action<int[]> poly=xy=>{Point[] pts=new Point[xy.Length/2];for(int i=0;i<pts.Length;i++)pts[i]=new Point(xy[2*i],xy[2*i+1]);g.FillPolygon(dark,pts);};
-                // Excavator on the ridge, articulated boom and bucket.
-                poly(new[]{0,148,460,150,515,138,566,147,626,134,666,117,702,118,755,116,801,122,869,141,960,133,960,158,0,158});
-                poly(new[]{680,97,690,66,699,63,728,63,734,80,765,83,771,91,769,102,685,102});
-                using(var glass=new SolidBrush(C(0xe49555)))g.FillPolygon(glass,new[]{new Point(699,68),new Point(718,68),new Point(718,84),new Point(692,84)});
-                g.FillRectangle(dark,707,67,2,18);g.FillRectangle(dark,750,72,3,14);
-                Tile(g,new Rectangle(681,106,82,16),Bg,Bg,8);
-                g.FillRectangle(dark,704,100,34,10);
-                using(var p=new Pen(C(0x54352e),2))for(int i=691;i<760;i+=12)g.DrawEllipse(p,i-3,111,6,6);
-                poly(new[]{689,87,650,39,598,61,594,56,646,27,654,28,698,83});
-                poly(new[]{603,56,570,109,565,109,591,52,598,49});
-                poly(new[]{568,103,578,106,582,115,600,120,594,125,568,123,562,115});
-                using(var p=new Pen(Bg,2)){
-                    g.DrawLine(p,686,88,657,53);g.DrawLine(p,654,30,681,53);g.DrawLine(p,681,53,694,78);
-                    g.DrawLine(p,593,52,567,88);g.DrawLine(p,567,88,565,113);g.DrawLine(p,596,49,641,31);
-                }
-                g.FillEllipse(dark,588,47,10,10);
-                for(int i=0;i<33;i++){
-                    int x=rng.Next(832,965),h=rng.Next(30,85);
-                    for(int k=0;k<4;k++){
-                        int y=149-h+k*h/6,d=4+k*3;
-                        poly(new[]{x-d,y+h/2,x,y,x+d,y+h/2});
-                    }
-                }
-            }
-            using(var shade=new LinearGradientBrush(new Rectangle(0,0,960,158),Bg,Bg,0f)){
-                shade.InterpolationColors=new ColorBlend{Positions=new[]{0f,.26f,.58f,.79f,1f},Colors=new[]{Bg,Color.FromArgb(240,Bg),Color.Transparent,Color.Transparent,Color.FromArgb(150,Bg)}};
-                g.FillRectangle(shade,0,0,960,158);
-            }
-            using(var f=new Font("Arial Black",42,FontStyle.Bold,GraphicsUnit.Pixel))using(var gold=new SolidBrush(Amber)){
-                g.DrawString("BIG",f,Brushes.WhiteSmoke,24,30);g.DrawString("DIG",f,gold,119,30);
-                using(var sub=new Font("Segoe UI",13,FontStyle.Bold,GraphicsUnit.Pixel))g.DrawString(publisher?"ПУБЛИКАЦИЯ СБОРОК":"ЗАКРЫТЫЙ ТЕСТ",sub,gold,33,91);
-            }
+            if(dim)using(var bg=new SolidBrush(Color.FromArgb(215,12,17,20)))g.FillRectangle(bg,area);
         }
-        return img;
+        return bitmap;
+    }
+    public static void Type(Graphics g,string text,int x,int y,int w,int h,int size,Color c,bool bold=false,bool center=false){
+        using(var font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+            TextRenderer.DrawText(g,text,font,new Rectangle(x,y,w,h),c,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|(center?TextFormatFlags.HorizontalCenter:TextFormatFlags.Left));
+    }
+    public static void Person(Graphics g,int x,int y,int size,Color fg){
+        using(var line=new Pen(fg,2f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+            g.DrawEllipse(line,x+size*.33f,y+size*.21f,size*.34f,size*.34f);
+            g.DrawArc(line,x+size*.19f,y+size*.61f,size*.62f,size*.52f,195,150);
+        }
     }
 }
 sealed class ActionKey:Control,IButtonControl {
     bool primary,hover,held,space;
-    public bool Chrome;
+    public bool Chrome,Profile,Hero,Plain;
+    public string Subtitle="";
     public Bitmap Header;
     public bool Primary {
         get=>primary;
@@ -134,11 +110,32 @@ sealed class ActionKey:Control,IButtonControl {
         PaintFace(e.Graphics,Enabled,hover||(Focused&&ShowFocusCues),space||(held&&hover));
     }
     void PaintFace(Graphics g,bool enabled,bool hot,bool down){
-        if(Header!=null)g.DrawImageUnscaled(Header,-Left,-Top);
+        if(Header!=null)g.DrawImage(Header,ClientRectangle,Bounds,GraphicsUnit.Pixel);
         else g.Clear(Art.Card);
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var path=Art.Round(new Rectangle(1,1,Width-2,Height-2),8))
-        using(var brush=new SolidBrush(Fill(enabled,hot,down)))g.FillPath(brush,path);
+        if(Profile){
+            using(var fill=new SolidBrush(Color.FromArgb(190,22,26,26)))g.FillEllipse(fill,2,4,43,43);
+            using(var ring=new Pen(hot?Color.White:Art.Amber,2))g.DrawEllipse(ring,2,4,43,43);
+            Art.Person(g,4,5,39,Art.Light);
+            Art.Type(g,Text,55,3,Width-79,25,15,Art.Light,true);
+            Art.Type(g,Subtitle,55,25,Width-79,20,12,Art.Amber);
+            using(var pen=new Pen(Art.Light,1.6f))g.DrawLines(pen,new[]{new Point(Width-20,21),new Point(Width-15,26),new Point(Width-10,21)});
+            return;
+        }
+        if(!Plain||hot||down||Primary)
+            using(var path=Art.Round(new Rectangle(1,1,Width-2,Height-2),Hero?13:9))
+            using(var brush=new SolidBrush(Fill(enabled,hot,down)))g.FillPath(brush,path);
+        if(Hero){
+            using(var fgBrush=new SolidBrush(Art.Bg))
+            using(var pen=new Pen(Art.Bg,2.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                int y=Height/2,x=34;
+                if(Text=="Играть")g.FillPolygon(fgBrush,new[]{new Point(x-6,y-9),new Point(x+9,y),new Point(x-6,y+9)});
+                else if(Text=="Обновить"){g.DrawArc(pen,x-8,y-8,16,16,32,280);g.DrawLines(pen,new[]{new Point(x+1,y-4),new Point(x+8,y-4),new Point(x+8,y-11)});}
+                else{g.DrawLine(pen,x,y-10,x,y+4);g.DrawLines(pen,new[]{new Point(x-6,y-1),new Point(x,y+5),new Point(x+6,y-1)});g.DrawLine(pen,x-9,y+10,x+9,y+10);}
+            }
+            Art.Type(g,Text,43,down?1:0,Width-63,Height,20,Art.Bg,true,true);
+            return;
+        }
         Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text=="Удалить"?Art.C(0xffb49e):Art.Light;
         var r=ClientRectangle;if(down)r.Offset(0,1);
         TextRenderer.DrawText(g,Text,Font,r,fg,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
@@ -155,24 +152,10 @@ sealed class ActionKey:Control,IButtonControl {
                     if(Math.Min(Math.Min(x,Width-1-x),Math.Min(y,Height-1-y))>=5)continue;
                     var bg=Header==null?Art.Card:Header.GetPixel(Left+x,Top+y);
                     var p=bmp.GetPixel(x,y);
-                    if(p.R+2<Math.Min(bg.R,fill.R)||p.G+2<Math.Min(bg.G,fill.G)||p.B+2<Math.Min(bg.B,fill.B))
+                    if(!Profile&&!Plain&&(p.R+2<Math.Min(bg.R,fill.R)||p.G+2<Math.Min(bg.G,fill.G)||p.B+2<Math.Min(bg.B,fill.B)))
                         throw new Exception($"Dark edge {Text} at {x},{y}, state {state}");
                 }
             }
-        }
-    }
-}
-sealed class Meter:Control {
-    int val,offset;
-    readonly Timer tick=new Timer{Interval=33};
-    public Meter(){DoubleBuffered=true;tick.Tick+=(o,e)=>{offset=(offset+7)%(Width+120);Invalidate();};}
-    public int Value{set{val=value;Invalidate();}}
-    public ProgressBarStyle Style{set{tick.Enabled=value==ProgressBarStyle.Marquee;Invalidate();}}
-    protected override void Dispose(bool disposing){if(disposing)tick.Dispose();base.Dispose(disposing);}
-    protected override void OnPaint(PaintEventArgs e){
-        var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Art.Card);
-        using(var mask=Art.Round(new Rectangle(0,0,Width,Height),Height/2))using(var b=new SolidBrush(Art.Edge))using(var a=new SolidBrush(Art.Amber)){
-            g.SetClip(mask);g.FillRectangle(b,ClientRectangle);g.FillRectangle(a,tick.Enabled?offset-120:0,0,tick.Enabled?120:Width*val/1000,Height);
         }
     }
 }

@@ -82,19 +82,20 @@ sealed partial class Station : IDisposable {
             if(!File.Exists(Path.Combine(dir,f)))throw new IOException("Нужна папка готовой игры. Отсутствует "+f);
     }
     public void Publish(string source,string version,string notes){
-        if(!Host||Running)throw new InvalidOperationException();
+        if(!CanPublish||Running)throw new InvalidOperationException("Нет права публикации");
         source=Path.GetFullPath(source).TrimEnd('\\')+"\\";
         if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException("Выбери отдельную папку билда");
         RequireGame(source);
         if(string.IsNullOrWhiteSpace(version)||version.Length>48)throw new IOException("Укажи версию до 48 знаков");
         var files=Walk(source).ToArray();
-        string next=Cache+".next";
+        string target=Host?Cache:Upload(Grant);
+        string next=target+".next";
         Clean(next);Directory.CreateDirectory(Path.Combine(next,".stfolder"));
-        var doc=new XElement("release",new XAttribute("version",version),new XAttribute("revision",DateTime.UtcNow.Ticks),new XElement("notes",notes));
+        var doc=new XElement("release",new XAttribute("version",version),new XAttribute("revision",Host?NextRevision():DateTime.UtcNow.Ticks),new XElement("notes",notes));
         int i=0;
         foreach(string file in files){
             string rel=file.Substring(source.Length);
-            if(rel==Manifest||rel.StartsWith("."))throw new IOException("Лишний файл "+rel);
+            if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException("Лишний файл "+rel);
             string dest=Safe(next,rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
             Report("Подготовка   "+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
@@ -102,13 +103,22 @@ sealed partial class Station : IDisposable {
             File.SetAttributes(dest,FileAttributes.Normal);
             doc.Add(new XElement("file",new XAttribute("name",rel),new XAttribute("bytes",new FileInfo(dest).Length),new XAttribute("hash",Digest(dest))));
         }
+        if(Host)Sign(doc).Save(Path.Combine(next,Manifest));
+        else{
+            doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
+            doc.Save(Path.Combine(next,UploadManifest));
+        }
+        Swap(target);
+        if(Host)WriteProfiles();
+    }
+    XElement Sign(XElement doc){
         using(var rsa=Rsa()){
             rsa.FromXmlString(File.ReadAllText(PathIn("private.xml")));
             byte[] data=Encoding.UTF8.GetBytes(doc.ToString(SaveOptions.DisableFormatting));
             var signed=new XElement("package",new XElement("public",rsa.ToXmlString(false)),new XElement("data",Convert.ToBase64String(data)),new XElement("signature",Convert.ToBase64String(rsa.SignData(data,"SHA256"))));
-            signed.Save(Path.Combine(next,Manifest));
+            return signed;
         }
-        Swap(Cache);
+
     }
     public XElement Read(string dir){
         string path=Path.Combine(dir,Manifest);
@@ -122,7 +132,9 @@ sealed partial class Station : IDisposable {
             rsa.FromXmlString(key);
             if(!rsa.VerifyData(data,"SHA256",Convert.FromBase64String((string)signed.Element("signature"))))throw new IOException("Подпись сборки неверна");
         }
-        return XElement.Parse(Encoding.UTF8.GetString(data));
+        var doc=XElement.Parse(Encoding.UTF8.GetString(data));
+        if((dir==Cache||dir==Game)&&doc.Name!="release")throw new IOException("Неверный тип пакета");
+        return doc;
     }
     public void Apply(){
         if(Host||Running)throw new InvalidOperationException();

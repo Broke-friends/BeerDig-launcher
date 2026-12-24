@@ -21,9 +21,25 @@ if(!$Archive){
 if((Get-FileHash $Archive).Hash -ne 'B1D231DE3656F3F0160F0CAC88C6652DA8E568827971A7B418B2C07DE3184315'){throw 'Incorrect Syncthing package'}
 Expand-Archive $Archive -Force -DestinationPath "$work/vendor"
 $engine="$work/vendor/syncthing-windows-amd64-v2.2.0"
+# Build a Windows application icon from the game's UI logo.
+Add-Type -AssemblyName System.Drawing
+$logo=[System.Drawing.Image]::FromFile("$PSScriptRoot/Art/Logo.png")
+$bmp=[System.Drawing.Bitmap]::new(256,256)
+$graphics=[System.Drawing.Graphics]::FromImage($bmp)
+$graphics.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$graphics.DrawImage($logo,15,0,226,256)
+$buffer=[IO.MemoryStream]::new()
+$bmp.Save($buffer,[System.Drawing.Imaging.ImageFormat]::Png)
+$writer=[IO.BinaryWriter]::new([IO.File]::Create("$work/BigDig.ico"))
+try {
+    $writer.Write([byte[]](0,0,1,0,1,0,0,0,0,0,1,0,32,0))
+    $writer.Write([int]$buffer.Length)
+    $writer.Write([int]22)
+    $writer.Write($buffer.ToArray())
+} finally {$writer.Dispose();$buffer.Dispose();$graphics.Dispose();$bmp.Dispose();$logo.Dispose()}
 function New-BigDigBinary($name,$kind,$entry){
-    $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /nostdlib /optimize+ /utf8output /target:$kind /out:$name $refs Release.cs Network.cs Theme.cs $entry
+    $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /out:$name $refs Release.cs Network.cs Theme.cs Team.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
 New-BigDigBinary "$work/BigDigLauncher.exe" winexe Window.cs
@@ -38,6 +54,10 @@ foreach($role in 'Launcher','Publisher'){
     foreach($file in 'syncthing.exe','AUTHORS.txt','LICENSE.txt','README.txt'){
         Copy-Item "$engine/$file" "$path/Engine/$file" -Force
         $items+="$folder/Engine/$file"
+    }
+    if($role -eq 'Publisher'){
+        Copy-Item "$work/BigDigTester.zip" "$path/Client.zip" -Force
+        $items+="$folder/Client.zip"
     }
     # Never package a whole directory. A previous run may contain Storage and private keys.
     $run=Start-Process -FilePath "$path/BigDig$role.exe" -ArgumentList '--ui-test' -Wait -WindowStyle Hidden -PassThru
