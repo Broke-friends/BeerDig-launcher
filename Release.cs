@@ -132,8 +132,8 @@ sealed partial class Station : IDisposable {
         if(Host){Release(place,doc);return;}
         doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
         if(branch!=MainName)doc.Add(new XAttribute("branch",branch));
-        doc.Save(Path.Combine(next,UploadManifest));
-        Replace(target);
+        doc.Save(Parked(next));
+        Replace(target);scan=null;
     }
     XElement Sign(XElement doc){
         using(var rsa=Rsa()){

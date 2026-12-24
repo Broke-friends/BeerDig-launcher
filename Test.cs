@@ -3,13 +3,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.Threading;
 using System.Windows.Forms;
 using System.IO.Compression;
 using System.Collections.Generic;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|branches|window|progress|update|ghost|ghost-old|relay|relay-old|github
+// Test.exe <syncthing.exe> live|branches|window|progress|upload|update|ghost|ghost-old|relay|relay-old|github
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -37,6 +38,7 @@ class Check {
             else if(mode=="branches")Lines(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="progress")Slow(engine);
+            else if(mode=="upload")Sending(engine);
             else if(mode=="update")Renew(engine);
             else if(mode=="github")GitHub(engine);
             else if(mode=="full")Full(engine,args[2]);
@@ -231,6 +233,9 @@ class Check {
             press(guest,"Назад");until(()=>find(guest,"Установить")!=null,"only the main branch is left");
             CheckThat(owner.Drops==0&&owner.Heals+player.Heals==0,"windows kept the connection");
             CheckThat(string.Join(",",asked)=="Опубликовать сборку?,Дать права паблишера?,Опубликовать сборку?,Опубликовать сборку?,Удалить с компьютера?,Закрыть ветку?,Удалить с компьютера?","dialogs: "+string.Join(",",asked));
+            player.Deliveries=new[]{new Delivery{Step=Step.Moving,Total=100,Done=10}};
+            Window.Answer=title=>{asked.Add(title);return false;};guest.Close();Application.DoEvents();
+            CheckThat(asked.Last()=="Сборка передана не целиком"&&guest.Visible&&player.Running,"closing in the middle of a transfer asks first");Window.Answer=title=>true;
             foreach(var w in new[]{guest,boss}){w.Close();until(()=>!w.Visible,"window closed");}
             CheckThat(!owner.Running&&!player.Running,"network stopped with the windows");
         }
@@ -313,6 +318,72 @@ class Check {
             WaitFor(()=>{Thread.Sleep(1500);return gap()<18;},"owner sees the progress inside a large file",30);
             CheckThat(owner.Drops+tester.Drops+owner.Heals+tester.Heals==0,"no connection was lost");
             WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"downloaded",60);
+        }
+    }
+    // The computer falls asleep, but its connections look alive. The engine is a pair of processes, the child does the work.
+    [DllImport("ntdll.dll")]static extern int NtSuspendProcess(IntPtr process);
+    [DllImport("ntdll.dll")]static extern int NtResumeProcess(IntPtr process);
+    [DllImport("ntdll.dll")]static extern int NtQueryInformationProcess(IntPtr process,int kind,IntPtr[] info,int size,out int written);
+    static void Freeze(Station s,bool asleep){
+        int count=0;
+        foreach(var p in Process.GetProcessesByName("syncthing"))using(p)try{
+            var info=new IntPtr[6];
+            if(NtQueryInformationProcess(p.Handle,0,info,6*IntPtr.Size,out _)!=0||(int)info[5]!=s.EngineId)continue;
+            if(asleep)NtSuspendProcess(p.Handle);else NtResumeProcess(p.Handle);count++;
+        }catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
+        CheckThat(count==1,asleep?"the publisher's computer fell asleep":"the publisher's computer woke up");
+    }
+    // A publisher sends a build and everything goes wrong. Both sides have to notice it and to finish the transfer.
+    static void Sending(string engine){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34381,Patience=7,Grace=3})
+        using(var editor=new Station("b",false,engine){Local=true,Port=34382,Limit=12000,Patience=7,Grace=3}){
+            var bytes=new byte[30*1024*1024];var random=new Random(4);random.NextBytes(bytes);Game("src",bytes);
+            using(var big=File.Create(@"src\BigDig_Data\big.resS"))for(int i=0;i<8;i++){random.NextBytes(bytes);big.Write(bytes,0,bytes.Length);}
+            Meet(owner,editor,"Builder");owner.Member(editor.Id,"Builder",true);owner.Start();editor.Start();
+            string ready=null;
+            Func<Station,Delivery> look=s=>s.Deliveries.SingleOrDefault()??new Delivery{Build="-"};
+            Func<Station,string> show=s=>look(s).Build+" "+look(s).Step+" "+look(s).Percent+"%";
+            string before="";
+            Action<Func<bool>,string,int> both=(done,name,time)=>WaitFor(()=>{
+                if(owner.Running)ready=owner.Poll();if(editor.Running)editor.Poll();
+                string now="   owner: "+show(owner)+"   publisher: "+show(editor);if(now!=before)Console.WriteLine(before=now);
+                return done();},name,time);
+            both(()=>editor.CanPublish,"publisher profile",40);
+            CheckThat(owner.Deliveries.Length==0&&editor.Deliveries.Length==0,"nothing is shown before an upload");
+            editor.Publish("src","1","","rope");
+            CheckThat(!File.Exists(Path.Combine(editor.Destination,editor.Grant,"submission.xml"))&&editor.Pending!=null,"the list of files waits until the files are read");
+            both(()=>look(owner).Percent>=20&&look(editor).Percent>=20,"both see the progress inside a large file",40);
+            CheckThat(look(owner).Build=="rope 1"&&look(editor).Build=="rope 1"&&Math.Abs(look(owner).Percent-look(editor).Percent)<=25&&!look(owner).Broken&&!look(editor).Broken,"both know the build and there is no false alarm");
+            editor.Crash();both(()=>look(owner).Step==Step.Lost,"owner sees that the publisher is gone",20);
+            int kept=look(owner).Percent;CheckThat(kept>=20,"the received part is kept: "+kept+"%");
+            editor.Start();both(()=>look(owner).Step==Step.Moving&&look(owner).Percent>kept,"the transfer continues by itself",40);
+            owner.Stop();both(()=>look(editor).Step==Step.Lost,"publisher sees that the owner is gone",20);
+            owner.Start();kept=look(owner).Percent;both(()=>owner.Linked&&look(editor).Step==Step.Moving&&look(owner).Percent>kept,"both are together again",40);
+            both(()=>look(editor).Percent>30&&Math.Abs(look(owner).Percent-look(editor).Percent)<=25,"the publisher's percentage grows again",25);
+            Freeze(editor,true);
+            try{WaitFor(()=>{owner.Poll();return look(owner).Step==Step.Stuck;},"owner sees a connection without data",25);}finally{Freeze(editor,false);}
+            owner.Retry(look(owner));both(()=>!look(owner).Broken&&!look(editor).Broken,"the button on the owner's side",40);
+            both(()=>ready==editor.Id,"the whole build is here",60);CheckThat(look(owner).Step==Step.Checking,"owner checks it");
+            string here=Path.Combine(owner.Destination,editor.Grant,"BigDig_Data","big.resS");
+            Action spoil=()=>{using(var f=new FileStream(here,FileMode.Open,FileAccess.ReadWrite)){f.Position=1000;f.WriteByte(7);f.WriteByte(8);f.WriteByte(9);}};
+            Func<string> accept=()=>{try{owner.AcceptUpload(editor.Id);return "";}catch(IOException e){return e.Message;}};
+            spoil();CheckThat(accept().Contains("скачиваем его заново"),"a damaged file is found");
+            both(()=>ready==editor.Id,"and received again without questions",60);
+            spoil();string why=accept();CheckThat(why.EndsWith("повреждён"),"the second time the build is refused: "+why);
+            both(()=>look(owner).Step==Step.Refused&&look(editor).Step==Step.Refused&&look(editor).Reason=="damaged","both sides know that",30);
+            CheckThat(ready==null,"a refused build is not checked in a circle");
+            owner.Retry(look(owner));both(()=>ready==editor.Id,"the owner's button receives the file again",60);
+            CheckThat(accept()==""&&owner.Branches.Any(b=>b.Name=="rope"&&Station.Version(b.Offer)=="1"),"the build is published");
+            both(()=>editor.Pending==null&&owner.Deliveries.Length==0&&editor.Deliveries.Length==0,"nothing is left on the screen",30);
+            // Now the publisher presses the button.
+            File.WriteAllText(@"src\BigDig.exe","dummy 2");editor.Limit=0;editor.Publish("src","2","","rope");
+            here=Path.Combine(owner.Destination,editor.Grant,"BigDig.exe");
+            both(()=>ready==editor.Id,"second build",60);
+            foreach(int turn in new[]{1,2}){File.WriteAllText(here,"dummy X");accept();if(turn==1)both(()=>ready==editor.Id,"received again",40);}
+            both(()=>look(editor).Step==Step.Refused,"publisher sees the refusal",30);
+            editor.Retry(look(editor));both(()=>ready==editor.Id,"the publisher's button sends it again",40);
+            string last=accept();if(last!=""){both(()=>ready==editor.Id,"the damaged copy is replaced",40);last=accept();}
+            CheckThat(last=="","the second build is published");both(()=>editor.Pending==null,"receipt",30);
         }
     }
     // A real build of several gigabytes. The connection must survive the long checks of files.

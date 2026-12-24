@@ -24,7 +24,8 @@ class Window:Form {
     string drawn="",space="";
     Page page;
     Point? drag; // where the header was taken, empty while the window is not being moved
-    ActionKey profile,cta;
+    ActionKey profile,cta,again,hide;
+    string hidden="",alarm=""; // failures that the user has closed and has been told about
     string folder="",version="",changelog="",line=Station.MainName;
     TextBox inputId,inputName,source,release,notes,target;
     public Window(Station station,bool demo){
@@ -53,6 +54,8 @@ class Window:Form {
             if(closing)return;
             e.Cancel=true;
             if(working){Say(L("Дождись завершения операции","Wait until the operation is finished"));return;}
+            if(!restarting&&e.CloseReason==CloseReason.UserClosing&&Unfinished is Delivery d&&!Confirm(Amount(d)+L(". Если закрыть лаунчер, передача остановится и продолжится, когда он снова откроется.",". If you close the launcher, the transfer stops and continues when it is opened again."),L("Сборка передана не целиком","The build is not complete yet"),L("Закрыть","Close")))return;
+            if(working||closing)return;
             timer.Stop();working=true;Say(L("Завершаем передачу…","Finishing the transfer…"));
             while(polling)await Task.Delay(60);
             try{await Task.Run(()=>s.Stop());closing=true;BeginInvoke((Action)Close);}
@@ -65,6 +68,62 @@ class Window:Form {
         base.Dispose(disposing);
     }
     void Say(string text){notice=text;Invalidate();}
+    bool restarting;
+    // The transfer that is shown: a failure is more important than a transfer that goes well.
+    Delivery Parcel=>s.Deliveries.FirstOrDefault(d=>d.Broken&&Key(d)!=hidden)??s.Deliveries.FirstOrDefault(d=>!d.Broken);
+    Delivery Unfinished=>s.Deliveries.FirstOrDefault(d=>d.Incoming?d.Step==Step.Moving:d.Step!=Step.Checking&&d.Step!=Step.Refused);
+    static string Key(Delivery d)=>d.Peer+d.Build+d.Step;
+    static string Gib(long bytes)=>(bytes/1073741824d).ToString("0.0");
+    static string Amount(Delivery d)=>(d.Incoming?L("Получено ","Received "):L("Отправлено ","Sent "))+Gib(d.Done)+L(" из "," of ")+Gib(d.Total)+L(" ГиБ"," GiB")+"   ·   "+d.Percent+"%";
+    static string Head(Delivery d){
+        string build=d.Build==""?L("новая сборка","a new build"):d.Build;
+        if(d.Incoming)switch(d.Step){
+            case Step.Checking:return L("Проверяем сборку от ","Checking the build from ")+d.Name;
+            case Step.Lost:return L("Сбой: сборка от ","Failed: the build from ")+d.Name+L(" не дошла"," has not arrived");
+            case Step.Stuck:return L("Сбой: сборка от ","Failed: the build from ")+d.Name+L(" не приходит"," is not coming");
+            case Step.Disk:return L("Сбой: мало места для сборки от ","Failed: not enough space for the build from ")+d.Name;
+            case Step.Refused:return L("Сбой: сборка от ","Failed: the build from ")+d.Name+L(" не принята"," was not accepted");
+            default:return d.Name+L(" отправляет: "," is sending: ")+build;
+        }
+        switch(d.Step){
+            case Step.Preparing:return L("Готовим к отправке: ","Preparing to send: ")+build;
+            case Step.Checking:return L("Отправлено, администратор проверяет","Sent, the administrator is checking");
+            case Step.Lost:return L("Сбой отправки: нет связи с администратором","Sending failed: no connection to the administrator");
+            case Step.Stuck:return L("Сбой отправки: данные не идут","Sending failed: no data is moving");
+            case Step.Disk:return L("Сбой отправки: у администратора мало места","Sending failed: the administrator's disk is full");
+            case Step.Refused:return L("Сбой: администратор не принял сборку","Failed: the administrator did not accept the build");
+            default:return L("Отправляем: ","Sending: ")+build;
+        }
+    }
+    static string Hint(Delivery d){
+        switch(d.Step){
+            case Step.Lost:return d.Incoming?L("Продолжится само, когда лаунчер там снова будет в сети","It continues when their launcher is online again"):L("Проверь интернет. Когда связь вернётся, отправка продолжится","Check the internet. Sending continues when the connection is back");
+            case Step.Stuck:return L("Связь есть, но файлы стоят. Нажми «Повторить»","There is a connection, but no progress. Press \"Try again\"");
+            case Step.Disk:return d.Incoming?L("Освободи место на диске и нажми «Повторить»","Free some disk space and press \"Try again\""):L("Попроси освободить место на диске и нажми «Повторить»","Ask them to free some space, then press \"Try again\"");
+            case Step.Refused:return d.Incoming?L("Нажми «Повторить». Не поможет — сборку нужно опубликовать заново","Press \"Try again\". If it fails, the build must be published again"):L("Нажми «Повторить», чтобы отправить ещё раз","Press \"Try again\" to send it once more");
+            case Step.Checking:return d.Incoming?"":L("Дождись надписи «Сборка опубликована»","Wait until it says \"The build is published\"");
+            default:return d.Incoming?L("Не закрывай лаунчер, пока сборка не придёт","Keep the launcher open until the build arrives"):L("Не закрывай лаунчер до надписи «Сборка опубликована»","Keep the launcher open until it says \"The build is published\"");
+        }
+    }
+    static string Detail(Delivery d){
+        if(d.Step!=Step.Refused)return d.Step==Step.Preparing?L("Лаунчер читает файлы","The launcher is reading the files"):Amount(d);
+        if(d.Incoming)return d.Reason;
+        return d.Reason=="disk"?L("Там закончилось место на диске","Their disk is full"):d.Reason=="damaged"?L("Файл дошёл повреждённым","A file arrived damaged"):L("Там не удалось собрать файлы","The files could not be put together there");
+    }
+    async void Retry(){
+        var d=Parcel;
+        if(d==null||!await Work(()=>s.Retry(d),""))return;
+        if(!s.Host)pending=s.Pending;
+        alarm="";Say(L("Пробуем снова…","Trying again…"));
+    }
+    // Tells about a new failure once, also when the window is behind the game.
+    void Alarm(){
+        var d=Parcel;string now=d!=null&&d.Broken?Key(d):"";
+        if(now!=alarm&&now!=""&&!preview)Art.Call(this);
+        if(notice==L("Пробуем снова…","Trying again…"))notice="";
+        alarm=now;
+        if(s.Deliveries.All(x=>!x.Broken))hidden="";
+    }
     string UserName=>s.Host?L("Администратор","Administrator"):s.Name??L("Профиль","Profile");
     string UserRole=>s.Host?L("Управление командой","Manages the team"):s.Name==null?L("Скопировать ID","Copy ID"):Station.Role(s.CanPublish);
     bool Has(Branch b)=>b.Installed!=null&&(preview||b.Playable);
@@ -77,6 +136,7 @@ class Window:Form {
             cta.Text=MainTitle;
             cta.Enabled=!working&&!s.Download&&(Installed||s.Offer!=null);
         }
+        if(again!=null&&!again.IsDisposed)again.Visible=hide.Visible=!working&&Parcel?.Broken==true;
         Invalidate();
     }
     ActionKey ButtonAt(string title,int x,int y,int w,int h,Action click,bool primary=false,bool onPhoto=false){
@@ -99,7 +159,7 @@ class Window:Form {
         if((next==Page.Build||next==Page.Team)&&!s.CanPublish||next==Page.Member&&!s.Host)next=Page.Home;
         page=next;drawn=Look();SuspendLayout();
         foreach(Control c in Controls.Cast<Control>().ToArray())c.Dispose();
-        cta=null;
+        cta=again=hide=null;
         profile=ButtonAt(UserName,27,15,233,52,()=>Navigate(page==Page.Profile?Page.Home:Page.Profile),false,true);
         profile.Profile=true;profile.Subtitle=UserRole;profile.AccessibleName=L("Профиль и ID","Profile and ID");
         if(s.CanPublish){
@@ -150,8 +210,16 @@ class Window:Form {
                 ButtonAt(L("Папка игры","Game folder"),320,460,158,53,()=>Process.Start("explorer.exe","\""+(s.Host?s.Cache:s.Root)+"\""));
                 break;
         }
+        // On the main page these buttons stand on the card of the transfer, on the others in the line below.
+        if(s.CanPublish){
+            bool home=page==Page.Home;int y=home?Top2+14:545;
+            again=ButtonAt(L("Повторить","Try again"),home?812:768,y,home?122:110,home?34:31,Retry,true,!home);
+            hide=ButtonAt(L("Скрыть","Hide"),home?812:886,home?y+42:y,home?122:90,home?34:31,()=>{if(Parcel?.Broken==true)hidden=Key(Parcel);RefreshHome();},false,!home);
+            again.Visible=hide.Visible=false;
+        }
         ResumeLayout();RefreshHome();
     }
+    int Top2=>offered?142:80; // the card of the transfer is below the news about the launcher
     void Pack(){
         using(var d=new SaveFileDialog{FileName="BigDigLauncher.zip",Filter="ZIP|*.zip",OverwritePrompt=true}){
             if(d.ShowDialog(this)!=DialogResult.OK)return;
@@ -173,10 +241,11 @@ class Window:Form {
     // The new program waits until this one is closed. An unfinished download continues after the restart.
     async void UpdateLauncher(){
         if(s.Host&&s.Roster.Any(p=>p.Online&&p.Loading)&&!Confirm(L("Кто-то сейчас скачивает сборку. Закачка прервётся и продолжится после перезапуска.","Someone is downloading a build. The download will pause and continue after the restart."),L("Обновить лаунчер?","Update the launcher?"),L("Обновить","Update")))return;
+        if(Unfinished!=null&&!Confirm(L("Сборка передана не целиком. Передача прервётся и продолжится после перезапуска.","The build is not complete yet. The transfer will pause and continue after the restart."),L("Обновить лаунчер?","Update the launcher?"),L("Обновить","Update")))return;
         if(!await Work(()=>s.InstallUpdate(),L("Перезапускаем лаунчер…","Restarting the launcher…")))return;
         try{Process.Start(new ProcessStartInfo(s.Program,"--after "+Process.GetCurrentProcess().Id+LaunchArguments){WorkingDirectory=Path.GetDirectoryName(s.Program),UseShellExecute=false});}
         catch(Exception ex){s.UndoUpdate();Say(L("Не удалось запустить новую версию: ","Could not start the new version: ")+ex.Message);return;}
-        Close();
+        restarting=true;Close();
     }
     void TeamControls(){
         var list=s.Roster;
@@ -255,7 +324,7 @@ class Window:Form {
         if(!File.Exists(Path.Combine(src,"BigDig.exe"))||string.IsNullOrWhiteSpace(ver)){Say(L("Укажи папку с BigDig.exe и номер версии","Choose the folder with BigDig.exe and enter a version"));return;}
         if(!Confirm(s.Find(name)?.Closed==false?L("Версия ","Version ")+ver+L(" станет последней в ветке "," will become the latest one in branch ")+name+L(" у всей команды."," for the whole team."):L("Появится новая ветка ","A new branch ")+name+L(" с версией "," with version ")+ver+L(". Игроки смогут скачать её отдельно и переключаться, "," will appear. Players can download it separately and switch, ")+Station.MainName+L(" не изменится."," stays the same."),L("Опубликовать сборку?","Publish the build?"),L("Опубликовать","Publish")))return;
         await Work(()=>{s.Publish(src,ver,description,name);File.WriteAllText(Path.Combine(s.Root,"source.txt"),src);},
-            s.Host?L("Опубликована версия ","Published version ")+ver+"   ·   "+name:L("Сборка отправляется администратору","Sending the build to the administrator"));
+            s.Host?L("Опубликована версия ","Published version ")+ver+"   ·   "+name:"");
         if(!s.Host)pending=s.Pending;
     }
     void MainAction(){
@@ -307,10 +376,10 @@ class Window:Form {
         }finally{polling=false;}
         if(working||closing)return;
         if(command=="apply")await Install(s.Ready);
-        else if(s.Host&&command!=null)await Work(()=>s.AcceptUpload(command),L("Сборка принята и опубликована","The build was received and published"));
+        else if(s.Host&&command!=null){if(await Work(()=>s.AcceptUpload(command),L("Сборка принята и опубликована","The build was received and published")))Art.Call(this);}
         else if(command=="access"&&tabs!=s.CanPublish||(page==Page.Home||page==Page.Team||page==Page.Branches)&&drawn!=Look())Go(page);
-        if(!string.IsNullOrEmpty(pending)&&pending==s.Receipt){pending=null;Say(L("Сборка опубликована","The build is published"));}
-        RefreshHome();
+        if(!string.IsNullOrEmpty(pending)&&pending==s.Receipt){pending=null;Say(L("Сборка опубликована","The build is published"));Art.Call(this);}
+        Alarm();RefreshHome();
     }
     // Everything that decides which buttons a page has.
     string Look()=>s.Roster.Length+"|"+s.Current.Key+"|"+string.Join("|",s.Branches.Select(b=>b.Key+","+Station.Revision(b.Offer)+","+b.Stored+","+b.Closed));
@@ -344,6 +413,13 @@ class Window:Form {
                 using(var b=new SolidBrush(Art.Amber))g.FillRectangle(b,50,468,(int)Math.Min(270,2.7*s.Current.Progress),5);
             }
             Note(notice.Length>0?notice:prompt,48,432,620);
+            if(Parcel is Delivery d){
+                Card(312,Top2,640,104);int room=d.Broken?480:600;
+                TextAt(Head(d),332,Top2+10,room,27,16,true,d.Broken?Art.Red:Art.Amber);
+                TextAt(Detail(d),332,Top2+38,room,23,14);Note(Hint(d),332,Top2+60,room);
+                using(var b=new SolidBrush(Art.Edge))g.FillRectangle(b,332,Top2+90,room-12,4);
+                using(var b=new SolidBrush(d.Broken?Art.Red:Art.Amber))g.FillRectangle(b,332,Top2+90,(room-12)*d.Percent/100,4);
+            }
             if(offered){
                 Card(312,80,528,52);
                 TextAt(L("Вышел лаунчер ","New launcher ")+s.Update,332,93,274,28,16,true,Art.Amber);
@@ -388,7 +464,9 @@ class Window:Form {
                 else if(fresh(p)){build=p.Version;state=L("последняя","latest");mark=Art.Green;}
                 else{build=p.Version;state=L("устарела","outdated");mark=Art.Amber;}
                 if(p.Known&&branches.Length>1&&own!=null)state=own.Name+(state==""?"":"  ·  "+state);
-                TextAt(build,566,y+3,276,25,15,true,p.Known&&(p.Revision>0||p.Loading)?Art.Light:Art.Dim);
+                var sent=s.Host&&!p.Loading?s.Deliveries.FirstOrDefault(d=>d.Peer==p.Id):null;
+                if(sent!=null){build=(sent.Broken?L("Сбой отправки","Sending failed"):sent.Step==Step.Checking?L("Проверяем сборку","Checking the build"):L("Отправляет сборку","Sending a build"))+"  "+sent.Percent+"%";state=sent.Build;mark=sent.Broken?Art.Red:Art.Amber;}
+                TextAt(build,566,y+3,276,25,15,true,sent!=null||p.Known&&(p.Revision>0||p.Loading)?Art.Light:Art.Dim);
                 TextAt(state,566,y+25,276,23,14,false,mark);
             }
             if(list.Length>Rows)Note(L("Страница ","Page ")+(offset/Rows+1)+L(" из "," of ")+((list.Length+Rows-1)/Rows),68,496);
@@ -427,10 +505,12 @@ class Window:Form {
             TextAt(s.Master.Offer==null?L("Нет опубликованных сборок","No published builds"):L("В раздаче   ·   ","Shared   ·   ")+Station.MainName+" "+Station.Version(s.Master.Offer)+(s.Branches.Any(b=>!b.Main&&!b.Closed)?L("   ·   ещё веток: ","   ·   other branches: ")+s.Branches.Count(b=>!b.Main&&!b.Closed):""),420,141,536,29,16,true,Art.Amber);
             Note(L("Папка с BigDig.exe","Folder with BigDig.exe"),66,197);
             Note(L("Версия","Version"),66,292,200);Note(L("Ветка","Branch"),66,371,200);Note(L("Что изменилось","What has changed"),315,292);
-            Note(s.Host?L("Подписывает и раздаёт этот ПК","Signed and shared by this PC"):!string.IsNullOrEmpty(pending)?L("Ожидаем подтверждения администратора","Waiting for the administrator"):L("Публикация через ПК администратора","Published through the administrator's PC"),540,463,407);
+            Note(s.Host?L("Подписывает и раздаёт этот ПК","Signed and shared by this PC"):L("Публикация через ПК администратора","Published through the administrator's PC"),540,463,407);
             Note(L("Новое название в поле «Ветка» создаст ещё одну ветку","A new name in the \"Branch\" field creates another branch"),540,487,420);
         }
-        TextAt(notice,48,548,918,34,14,false,Art.Amber);
+        var parcel=page==Page.Member?null:Parcel;
+        if(working||parcel==null||!parcel.Broken&&notice!=""){TextAt(notice,48,548,918,34,14,false,Art.Amber);return;}
+        TextAt(Head(parcel)+(parcel.Step==Step.Refused?"":"   ·   "+Detail(parcel)),48,546,parcel.Broken?704:918,27,14,false,parcel.Broken?Art.Red:Art.Amber);
     }
     internal static Func<string,bool> Answer; // replaces the dialogs in the window test
     static bool Confirm(string message,string title,string action=null){
@@ -527,6 +607,15 @@ class Window:Form {
         var tabs=Controls.OfType<ActionKey>().Where(b=>b.Plain).Select(b=>b.Text).ToArray();
         if(string.Join(",",tabs)!=(role=="player"?"":L("Игра,Команда,Публикация","Game,Team,Publishing")))throw new Exception("Tabs of "+role+": "+string.Join(",",tabs));
         Go(Page.Member);if((page==Page.Member)!=(role=="owner"))throw new Exception("Member page of "+role);
+        if(role!="player")foreach(var step in Enum.GetValues(typeof(Step)).Cast<Step>()){
+            // Every state of a transfer in both languages, with the news about the launcher above it and without.
+            var d=s.Deliveries[0];d.Step=step;d.Reason=step!=Step.Refused?"":role=="owner"?L("Файл BigDig.exe повреждён","File BigDig.exe is damaged"):"damaged";
+            postponed=step>=Step.Lost?"":s.Update;Go(Page.Home);shot("send-"+step.ToString().ToLowerInvariant());
+            if(again.Visible!=d.Broken||hide.Visible!=d.Broken)throw new Exception("Buttons of "+step);
+            if(d.Broken){hide.PerformClick();if(Parcel!=null||again.Visible)throw new Exception("Hidden "+step);}
+            hidden="";
+        }
+        if(role!="player"){s.Deliveries[0].Step=role=="owner"?Step.Lost:Step.Moving;postponed=s.Update;}
         if(role=="player"){Go(Page.Team);if(page!=Page.Home)throw new Exception("Team page of player");return;}
         Controls.OfType<ActionKey>().Single(b=>b.Text==L("Команда","Team")).PerformClick();shot("team");
         int edits=Controls.OfType<ActionKey>().Count(b=>b.Text==L("Изменить","Edit"));

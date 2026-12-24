@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using System.Text.RegularExpressions;
 using System.IO.Compression;
 
@@ -17,12 +18,26 @@ sealed class Player {
     public double Percent=-1;
     public DateTime Seen;
 }
+// A build on its way from a publisher to the owner. Each side measures it itself and notices a failure even when the other one is silent.
+enum Step { Preparing, Moving, Checking, Lost, Stuck, Disk, Refused }
+sealed class Delivery {
+    public string Peer="",Name="",Build="",Reason="";
+    public bool Incoming;
+    public long Total,Done;
+    public Step Step;
+    public bool Broken=>Step>=Step.Lost;
+    public int Percent=>Total<=0?0:(int)Math.Max(0,Math.Min(100,100*Done/Total)); // 99.9 is not 100 yet
+}
 sealed partial class Station {
     // All membership decisions are made at the owner. Each publisher has an
     // isolated upload directory. A new grant starts a new channel.
     readonly Dictionary<string,string> grants=new Dictionary<string,string>();
     readonly Dictionary<string,string> receipts=new Dictionary<string,string>();
-    readonly HashSet<string> refused=new HashSet<string>();
+    readonly Dictionary<string,string[]> refusals=new Dictionary<string,string[]>(); // publisher -> upload, code for the publisher, text for the owner
+    readonly HashSet<string> retried=new HashSet<string>();
+    public volatile Delivery[] Deliveries=new Delivery[0];
+    internal int Patience=60,Grace=12; // seconds without new data and without a connection before a transfer counts as failed
+    string refusal="",trouble="";
     public string Name { get; private set; }
     public string Grant { get; private set; }="";
     public string Receipt { get; private set; }
@@ -63,7 +78,7 @@ sealed partial class Station {
         nickname=nickname.Trim();
         if(!remove&&(nickname.Length<1||nickname.Length>32||nickname.Any(char.IsControl)))throw new IOException(L("Введи имя длиной от 1 до 32 символов.","Enter a name of 1 to 32 characters."));
         if(remove)Peers.Remove(id);else Peers[id]=nickname;
-        if(!editor||remove){grants.Remove(id);receipts.Remove(id);}
+        if(!editor||remove){grants.Remove(id);receipts.Remove(id);refusals.Remove(id);traces.Remove(id);}
         else if(!IsEditor(id))grants[id]=Guid.NewGuid().ToString("N");
         Save();Survey(null);WriteProfiles();Sync();
     }
@@ -110,6 +125,8 @@ sealed partial class Station {
             var badge=new XElement("profile",new XAttribute("id",id),new XAttribute("name",p.Value),
                 new XAttribute("grant",IsEditor(id)?grants[id]:""),
                 new XAttribute("receipt",receipts.TryGetValue(id,out var r)?r:""),new XAttribute("branches",1));
+            if(refusals.TryGetValue(id,out var no))badge.Add(new XAttribute("refused",no[0]),new XAttribute("trouble",no[1]));
+            else if(NoRoom(id))badge.Add(new XAttribute("trouble","disk"));
             // Older launchers read only the first element, the main branch.
             foreach(var b in Branches.Where(b=>b.Offer!=null)){
                 var offer=new XElement(b.Main?"offer":"branch",new XAttribute("version",Version(b.Offer)),
@@ -126,7 +143,8 @@ sealed partial class Station {
         teamKey=TeamKey();writtenAt=DateTime.UtcNow;
     }
     string teamKey;DateTime writtenAt;
-    string TeamKey()=>string.Join("|",Roster.Select(p=>p.Name+p.Editor+p.Online+p.Known+p.Loading+p.Key+p.App+p.Version+p.Revision));
+    bool NoRoom(string id)=>Deliveries.Any(d=>d.Peer==id&&d.Step==Step.Disk);
+    string TeamKey()=>string.Join("|",Roster.Select(p=>p.Name+p.Editor+p.Online+p.Known+p.Loading+p.Key+p.App+p.Version+p.Revision+NoRoom(p.Id)));
     // In-memory state for the isolated --ui-test process only.
     internal void Preview(string role){
         Linked=true;
@@ -144,7 +162,8 @@ sealed partial class Station {
             new Player{Name=L("Игрок 4","Player 4"),App=App,Online=true,Known=true,Link=L("через посредника","through a relay")},
             new Player{Name=L("Игрок 5","Player 5")},
         };
-        if(role=="owner")for(int i=1;i<Roster.Length;i++){string id=string.Join("-",Enumerable.Repeat(new string((char)('A'+i),7),8));Roster[i].Id=id;Peers[id]=Roster[i].Name;if(i==1)grants[id]="";}
+        if(role!="player")Deliveries=new[]{new Delivery{Peer="",Name=L("Игрок 1","Player 1"),Build="master 2026.12.24-1924",Incoming=role=="owner",Total=13180000000,Done=3340000000,Step=Step.Moving}};
+        if(role=="owner")for(int i=1;i<Roster.Length;i++){string id=string.Join("-",Enumerable.Repeat(new string((char)('A'+i),7),8));Roster[i].Id=id;Peers[id]=Roster[i].Name;if(i==1){grants[id]="";Deliveries[0].Peer=id;}}
     }
     // True means that the shared folders have to be updated.
     public bool LoadBadge(){
@@ -153,7 +172,7 @@ sealed partial class Station {
         if(p==null)return false;
         if(p.Name!="profile"||(string)p.Attribute("id")!=Id)throw new IOException(L("Получен чужой профиль","Received a profile of another player"));
         Name=(string)p.Attribute("name");Grant=(string)p.Attribute("grant")??"";
-        Receipt=(string)p.Attribute("receipt");bool changed=TakeOffers(p);
+        Receipt=(string)p.Attribute("receipt");refusal=(string)p.Attribute("refused")??"";trouble=(string)p.Attribute("trouble")??"";bool changed=TakeOffers(p);
         Roster=(p.Element("team")?.Elements("player")??Enumerable.Empty<XElement>()).Select(e=>new Player{
             Name=(string)e.Attribute("name"),Owner=(bool)e.Attribute("owner"),Editor=(bool)e.Attribute("editor"),Online=(bool)e.Attribute("online"),
             Known=(bool)e.Attribute("known"),Loading=(bool)e.Attribute("loading"),Key=(string)e.Attribute("branch")??"",App=(string)e.Attribute("app")??"",Version=(string)e.Attribute("version"),Revision=(long)e.Attribute("revision"),
@@ -210,6 +229,7 @@ sealed partial class Station {
                     var branch=Branches.FirstOrDefault(b=>b.Key==p.Key);
                     if(p.Loading&&branch!=null)p.Percent=Convert.ToDouble(Get("db/completion?folder="+branch.Folder+"&device="+p.Id)["completion"]);
                 }
+                if(!p.Online)announced.Remove(p.Id);
                 if(seen.TryGetValue(p.Id,out var row)&&DateTime.TryParse((string)((Dictionary<string,object>)row)["lastSeen"],CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal,out var when)&&when.Year>2000)p.Seen=when;
             }
             list.Add(p);
@@ -219,11 +239,118 @@ sealed partial class Station {
     public string Pending{
         get{
             if(!CanPublish||Host)return null;
-            string path=Path.Combine(Upload(Grant),UploadManifest);
-            if(!File.Exists(path))return null;
-            var id=(string)XElement.Load(path).Attribute("submission");
+            var id=(string)Outgoing()?.Attribute("submission");
             return id==Receipt?null:id;
         }
+    }
+    static XElement Draft(string path){
+        try{
+            var file=new FileInfo(path);
+            if(!file.Exists||file.Length>16777216)return null;
+            var draft=XElement.Load(path);
+            return Weight(draft)<0||draft.Attribute("submission")==null?null:draft;
+        }catch(Exception e) when(e is IOException||e is XmlException||e is FormatException||e is OverflowException||e is ArgumentNullException||e is UnauthorizedAccessException){return null;} // incomplete, or it is being replaced right now
+    }
+    sealed class Trace {public string Mark,Request="";public long Best;public DateTime Moved=DateTime.UtcNow,Seen=DateTime.UtcNow;}
+    readonly Dictionary<string,Trace> traces=new Dictionary<string,Trace>();
+    // How long nothing has changed and how long the other side has been offline.
+    void Watch(string key,string mark,bool online,out double silent,out double away){
+        var now=DateTime.UtcNow;
+        if(!traces.TryGetValue(key,out var t))traces[key]=t=new Trace();
+        if(online)t.Seen=now;
+        if(t.Mark!=mark||!online){t.Mark=mark;t.Moved=now;}
+        silent=(now-t.Moved).TotalSeconds;away=(now-t.Seen).TotalSeconds;
+    }
+    // Without a connection the engine forgets the received part of a large file until it opens that file again.
+    void Keep(string request,Delivery d){
+        var t=traces[d.Peer];
+        if(t.Request!=request){t.Request=request;t.Best=0;}
+        d.Done=t.Best=Math.Max(t.Best,d.Done);
+    }
+    static long Number(Dictionary<string,object> d,string name)=>Convert.ToInt64(d[name]);
+    static long Weight(XElement draft)=>draft.Elements("file").Sum(f=>(long)f.Attribute("bytes"));
+    static string Title(XElement draft)=>Clip((string)draft.Attribute("branch")??MainName,40)+" "+Clip(Version(draft),48);
+    // The owner's side. True means that the whole build is here and has to be checked.
+    bool Receive(string id,bool online,List<Delivery> list){
+        string folder="bd-push-"+grants[id];
+        var stat=Get("db/status?folder="+folder);var draft=Draft(Path.Combine(Upload(grants[id]),UploadManifest));
+        string request=(string)draft?.Attribute("submission")??"";
+        bool fresh=request!=""&&!(receipts.TryGetValue(id,out var last)&&last==request);
+        bool whole=(string)stat["state"]=="idle"&&Number(stat,"needTotalItems")==0&&Number(stat,"errors")==0&&(!fresh||Number(stat,"globalBytes")>=Weight(draft));
+        if(!fresh&&(Number(stat,"needTotalItems")==0||Number(stat,"globalBytes")==0)){traces.Remove(id);return false;}
+        var d=new Delivery{Peer=id,Name=Peers[id],Incoming=true,Build=fresh?Title(draft):"",Total=fresh?Weight(draft):Number(stat,"globalBytes"),Step=Step.Moving};
+        d.Done=Math.Max(0,Math.Min(d.Total,Number(stat,"globalBytes")-Number(stat,"needBytes")));
+        Watch(id,Number(stat,"globalBytes")+"/"+Number(stat,"needBytes"),online,out double silent,out double away);if(fresh)Keep(request,d);
+        list.Add(d);
+        if(whole&&fresh){
+            if(!refusals.TryGetValue(id,out var no)||no[0]!=request){d.Step=Step.Checking;return true;}
+            d.Step=Step.Refused;d.Reason=no[2];
+        }else if(!online){if(away>Grace)d.Step=Step.Lost;}
+        else if(silent>Patience)d.Step=Number(stat,"errors")>0&&Items(Get("folder/errors?folder="+folder)["errors"]).Any(e=>((string)e["error"]).Contains("insufficient space"))?Step.Disk:Step.Stuck;
+        return false;
+    }
+    // The list of files must arrive last, otherwise the owner would check a build that is not complete. It waits inside
+    // .stfolder, which is never sent, until the engine has read all the other files.
+    static string Parked(string dir)=>Path.Combine(dir,".stfolder",UploadManifest);
+    Task<string> scan;
+    bool Listed(string folder,string dir){
+        if(!File.Exists(Parked(dir)))return true;
+        if(scan==null){scan=Task.Run(()=>Request("db/scan?folder="+folder,"",timeout:3600000));return false;}
+        if(!scan.IsCompleted)return false;
+        bool done=scan.Status==TaskStatus.RanToCompletion;_=scan.Exception;scan=null;
+        if(done){File.Move(Parked(dir),Path.Combine(dir,UploadManifest));Request("db/scan?folder="+folder+"&sub="+UploadManifest,"",timeout:60000);}
+        return done;
+    }
+    XElement Outgoing()=>Draft(Parked(Upload(Grant)))??Draft(Path.Combine(Upload(Grant),UploadManifest));
+    // The publisher's side.
+    DateTime told=DateTime.MaxValue; // when to send the list of folders again after a new connection
+    void Send(List<Delivery> list,Dictionary<string,object> connections){
+        var draft=Outgoing();string request=(string)draft?.Attribute("submission")??"";
+        if(request==""||request==Receipt){traces.Clear();return;}
+        string folder="bd-push-"+Grant;
+        bool listed=Listed(folder,Upload(Grant));
+        var far=Get("db/completion?folder="+folder+"&device="+Publisher);
+        var d=new Delivery{Peer=Publisher,Build=Title(draft),Total=Weight(draft),Step=Step.Moving};
+        d.Done=Math.Max(0,Math.Min(d.Total,Number(far,"globalBytes")-Number(far,"needBytes")));
+        bool whole=listed&&Number(far,"needItems")==0&&Number(far,"needDeletes")==0;
+        // The owner may copy a large part from an older build, or the engine may not know yet how much has arrived.
+        // Either sign of life is enough: a higher percentage or another sent megabyte.
+        long sent=connections.TryGetValue(Publisher,out var link)?Number((Dictionary<string,object>)link,"outBytesTotal")>>20:0;
+        if(!Linked)told=DateTime.UtcNow.AddSeconds(3);
+        else if(DateTime.UtcNow>told&&listed&&!whole){told=DateTime.MaxValue;Announce(Publisher);}
+        Watch(Publisher,(listed?"":DateTime.UtcNow.Ticks.ToString())+d.Done+"/"+sent,Linked,out double silent,out double away);Keep(request,d);
+        if(refusal==request){d.Step=Step.Refused;d.Reason=trouble;}
+        else if(!Linked&&away>Grace)d.Step=Step.Lost;
+        else if(!listed)d.Step=Step.Preparing;
+        else if(silent>(whole?300:Patience))d.Step=trouble=="disk"?Step.Disk:Step.Stuck;
+        else if(whole)d.Step=Step.Checking;
+        list.Add(d);
+    }
+    // The launcher keeps trying without this button as well, only not at once.
+    public void Retry(Delivery d){
+        if(traces.TryGetValue(d.Peer,out var t))t.Moved=t.Seen=DateTime.UtcNow;
+        if(!Running){Start();return;}
+        if(d.Step==Step.Refused){
+            if(!Host){Resubmit();return;}
+            refusals.Remove(d.Peer);traces.Remove(d.Peer);WriteProfiles();Repair("bd-push-"+grants[d.Peer]);return;
+        }
+        if(d.Step==Step.Lost)Rediscover();
+        if(!Host)Seek(15);
+        Redial(d.Peer);
+    }
+    // The same files under a new number. The owner checks them once more.
+    void Resubmit(){
+        string dir=Upload(Grant);var draft=Draft(Path.Combine(dir,UploadManifest));
+        if(draft==null)throw new IOException(L("Опубликуй сборку ещё раз.","Publish the build again."));
+        var files=draft.Elements("file").ToArray();int i=0;
+        foreach(var f in files){
+            string file=Safe(dir,(string)f.Attribute("name"));
+            Report(L("Проверка   ","Checking   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
+            if(!File.Exists(file)||Digest(file)!=(string)f.Attribute("hash"))throw new IOException(L("Файл ","File ")+f.Attribute("name").Value+L(" повреждён. Опубликуй сборку ещё раз."," is damaged. Publish the build again."));
+        }
+        draft.SetAttributeValue("submission",Guid.NewGuid().ToString("N"));
+        held.Add(dir);
+        try{Sync();Write(Path.Combine(dir,UploadManifest),draft.ToString());}finally{held.Remove(dir);Sync();}
     }
     public void AcceptUpload(string id){
         if(!Host||!IsEditor(id))throw new InvalidOperationException(L("Нет права публикации","You have no right to publish"));
@@ -233,13 +360,13 @@ sealed partial class Station {
         string request=(string)draft.Attribute("submission");
         if(!Guid.TryParseExact(request,"N",out _)||(string)draft.Attribute("grant")!=grants[id])throw new IOException(L("Загрузка не соответствует роли","The upload does not match the role"));
         if(receipts.TryGetValue(id,out var prior)&&prior==request)return;
-        refused.Add(request);
+        string bad=null,next=null;
         // The upload must not change while it is being checked.
         held.Add(dir);Sync();
         try{
             var files=draft.Elements("file").ToArray();
             var branch=FindOrCreate((string)draft.Attribute("branch"));
-            string next=branch.Cache+".next";Clean(next);
+            next=branch.Cache+".next";Clean(next);
             Directory.CreateDirectory(Path.Combine(next,".stfolder"));
             int i=0;
             foreach(var f in files){
@@ -253,14 +380,25 @@ sealed partial class Station {
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
                 Report(L("Приём от ","Receiving from ")+Peers[id]+"   "+(++i)+" / "+files.Length);
                 Link(source,dest);
-                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash"))throw new IOException(L("Получен неполный файл ","Received an incomplete file ")+name);
+                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash")){bad=source;throw new IOException(L("Файл ","File ")+name+L(" повреждён"," is damaged"));}
             }
             RequireGame(next);
             var doc=new XElement("release",new XAttribute("revision",NextRevision(branch)),new XAttribute("version",Version(draft)),
                 new XAttribute("source",id),new XAttribute("submission",request),new XElement("notes",Notes(draft)),files);
             Release(branch,doc);
-            receipts[id]=request;Save();WriteProfiles();
-        }finally{held.Remove(dir);Sync();}
+            receipts[id]=request;refusals.Remove(id);Save();WriteProfiles();
+        }catch(Exception e){
+            try{if(next!=null)Clean(next);}catch(IOException){}catch(UnauthorizedAccessException){}
+            // A damaged file is received again once. After that the publisher has to know about it.
+            traces.Remove(id);
+            if(bad!=null&&retried.Add(request)){File.Delete(bad);throw new IOException(e.Message+L(", скачиваем его заново",", downloading it again"));}
+            string code=bad!=null?"damaged":(e.HResult&0xFFFF)==112?"disk":"files";bad=null;
+            refusals[id]=new[]{request,code,e.Message};WriteProfiles();
+            throw;
+        }finally{
+            held.Remove(dir);Sync();
+            if(bad!=null)Repair("bd-push-"+grants[id]);
+        }
     }
     long NextRevision(Branch b)=>Math.Max(DateTime.UtcNow.Ticks,Revision(Build(b,b.Cache))+1);
     // Inspect only channels in the local access list. Uploaded files cannot change the list.
@@ -273,21 +411,21 @@ sealed partial class Station {
         Linked=connected;
         if(Host){
             Survey(connections);
-            foreach(var p in grants){
-                var path=Path.Combine(Upload(p.Value),UploadManifest);
-                if(!File.Exists(path)||new FileInfo(path).Length>16777216)continue;
-                var stat=Get("db/status?folder=bd-push-"+p.Value);
-                if((string)stat["state"]!="idle"||Convert.ToInt64(stat["needTotalItems"])!=0||Convert.ToInt64(stat["errors"])!=0)continue;
-                string req=(string)XElement.Load(path).Attribute("submission");
-                if(!refused.Contains(req)&&(!receipts.TryGetValue(p.Key,out var last)||last!=req))return p.Key;
-            }
+            var list=new List<Delivery>();string ready=null;
+            foreach(string id in grants.Keys)
+                if(Receive(id,connections.TryGetValue(id,out var item)&&(bool)((Dictionary<string,object>)item)["connected"],list))ready=ready??id;
+            Deliveries=list.ToArray();
+            if(ready!=null)return ready;
             if(grants.Count>0&&DateTime.UtcNow>writtenAt.AddSeconds(8)&&teamKey!=TeamKey())WriteProfiles();
         }else{
             if(!connected&&Watchdog&&DateTime.UtcNow>nextSearch)Search();
             string old=Grant;bool changed=LoadBadge();
             if(old!=Grant||changed)Sync();
             if(changed)Sweep();
-            if(old!=Grant)return "access";
+            if(old!=Grant){Deliveries=new Delivery[0];traces.Clear();return "access";}
+            var list=new List<Delivery>();
+            if(CanPublish)Send(list,connections);
+            Deliveries=list.ToArray();
             foreach(var b in Branches.Where(b=>b.Download)){
                 if(Status(b,out string message,out double pct)){
                     var local=Build(b,b.Cache);

@@ -134,7 +134,7 @@ sealed partial class Station {
             var f=new XElement(def.Element("folder"));
             f.SetAttributeValue("id",share.Id);f.SetAttributeValue("label",share.Label);f.SetAttributeValue("path",share.Path);
             f.SetAttributeValue("type",share.Type);f.SetAttributeValue("rescanIntervalS",share.Rescan);f.SetAttributeValue("fsWatcherDelayS",share.Delay);
-            f.SetElementValue("paused",share.Paused?"true":"false");
+            f.SetElementValue("paused",share.Paused?"true":"false");f.SetElementValue("order","smallestFirst");
             f.Elements("device").Remove();
             f.Add(share.Peers.Concat(new[]{Id}).Select(p=>new XElement("device",new XAttribute("id",p))));
             x.AddFirst(f);
@@ -186,7 +186,7 @@ sealed partial class Station {
         cfg["folders"]=Shares().Select(share=>{
             if(!folders.TryGetValue(share.Id,out var f))f=new Dictionary<string,object>((Dictionary<string,object>)defaults["folder"]);
             f["id"]=share.Id;f["label"]=share.Label;f["path"]=share.Path;f["type"]=share.Type;
-            f["paused"]=share.Paused;f["rescanIntervalS"]=share.Rescan;f["fsWatcherDelayS"]=share.Delay;
+            f["paused"]=share.Paused;f["order"]="smallestFirst";f["rescanIntervalS"]=share.Rescan;f["fsWatcherDelayS"]=share.Delay;
             f["devices"]=share.Peers.Concat(new[]{Id}).Select(p=>new Dictionary<string,object>{{"deviceID",p},{"introducedBy",""},{"encryptionPassword",""}}).ToArray();
             return f;
         }).ToArray();
@@ -212,8 +212,9 @@ sealed partial class Station {
     // A player's engine reports the finished part of large files only for the folders that were running when it
     // received our folder list. The download starts later, so send the list again. Reopening one small folder does it.
     void Announce(string peer){
-        held.Add(Badge(peer));
-        try{Sync();}finally{held.Remove(Badge(peer));Sync();}
+        string small=Badge(Host?peer:Id);
+        held.Add(small);
+        try{Sync();}finally{held.Remove(small);Sync();}
     }
     void Redial(string peer){
         Request("system/pause?device="+peer,"");Thread.Sleep(400);
@@ -227,15 +228,19 @@ sealed partial class Station {
     void Search(){
         searchDelay=Math.Min(300,searchDelay*2);nextSearch=DateTime.UtcNow.AddSeconds(searchDelay);
         if(Local)return;
+        Rediscover();
+        foreach(string peer in Peers.Keys)Redial(peer);
+    }
+    void Rediscover(){
+        if(Local)return;
         try{Request("config/options","{\"globalAnnounceEnabled\":false}","PATCH",15000);}
         finally{Request("config/options","{\"globalAnnounceEnabled\":true}","PATCH",15000);}
-        foreach(string peer in Peers.Keys)Redial(peer);
     }
     // Finds the files that were changed on this computer and receives them again.
     public void Repair(Branch b){
-        if(Host||!Running)return;
-        Request("db/scan?folder="+b.Folder,"",timeout:300000);Request("db/revert?folder="+b.Folder,"");
+        if(!Host&&Running)Repair(b.Folder);
     }
+    void Repair(string folder){Request("db/scan?folder="+folder,"",timeout:300000);Request("db/revert?folder="+folder,"");}
     public long Received(){return Convert.ToInt64(Get("system/connections")["total"] is Dictionary<string,object> d?d["inBytesTotal"]:0);}
     bool Status(Branch b,out string message,out double percent){
         var stat=Get("db/status?folder="+b.Folder);
@@ -254,6 +259,7 @@ sealed partial class Station {
         }
         proc.Dispose();proc=null;Linked=false;
     }
+    internal int EngineId=>proc.Id; // for the network test
     // For the network test: the process disappears without a goodbye.
     internal void Crash(){leash.Dispose();leash=null;proc.WaitForExit(5000);proc.Dispose();proc=null;}
     public void Dispose(){Stop();if(leash!=null){leash.Dispose();leash=null;}}

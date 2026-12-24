@@ -35,6 +35,13 @@ To play together, use the same branch and version.
 
 On the "Publishing" tab choose the finished game folder with BigDig.exe, enter a version and a description, and press "Publish". Don't close the launcher until it says "The build is published". The administrator's computer signs the build, so it must be on too.
 
+While the build is on its way, the launcher shows how much has been sent. If something goes wrong, both you and the administrator see a red "Failed" message with the reason:
+
+- no connection: check the internet, sending continues from the same place by itself;
+- no progress, a full disk or a build that was not accepted: press "Try again".
+
+Press "Publish" again only when the launcher asks for it.
+
 The "Branch" field decides where the build goes. Everybody gets master as the main game, a new name creates a new branch next to it. The ▾ button shows the existing branches.
 
 The "Team" tab shows who is online and who has which build. Only the administrator can change the list.
@@ -43,7 +50,7 @@ The "Team" tab shows who is online and who has which build. Only the administrat
 
 1. Profile → "Player archive" creates a BigDigLauncher.zip for your team. One archive works for everybody.
 2. Ask the player for the ID from their profile. Team → "+ Add": paste the ID, enter a name and a role. The "Edit" button changes the name and the role or removes the person.
-3. Publish a build on the "Publishing" tab. Keep the launcher open while others download it.
+3. Publish a build on the "Publishing" tab. Keep the launcher open while others download it. The launcher receives builds from publishers by itself and shows how much has arrived and what went wrong.
 4. To close a branch you no longer need: Game → "Branch" → "Close". It is no longer shared and frees the space on your disk.
 
 Players need launcher 0.4.0 or newer to see branches. Older launchers get only master.
@@ -54,6 +61,7 @@ What the "Build" column means:
 - a number and "outdated": an older one is installed;
 - "Downloading 43%": it is being downloaded right now;
 - "Not downloaded": the launcher is there, the game is not;
+- "Sending a build 25%" and "Sending failed": a publisher is sending you a new build;
 - "No data": the person has never connected or uses the old launcher 0.2.
 
 The launcher version is written under the name. A yellow one is older than yours, so that person should update.

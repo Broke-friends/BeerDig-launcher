@@ -6,7 +6,7 @@ using System.Windows.Forms;
 using System.Runtime.InteropServices;
 namespace BigDig {
 static class Art {
-    internal static readonly Color Bg=C(0x12161a),Well=C(0x151a1f),Card=C(0x20262c),Edge=C(0x363e45),Light=C(0xf4f3ed),Dim=C(0xabb5bd),Amber=C(0xffbb46),Green=C(0x86cf86);
+    internal static readonly Color Bg=C(0x12161a),Well=C(0x151a1f),Card=C(0x20262c),Edge=C(0x363e45),Light=C(0xf4f3ed),Dim=C(0xabb5bd),Amber=C(0xffbb46),Green=C(0x86cf86),Red=C(0xff8b75);
     public static Color C(int rgb)=>Color.FromArgb(255,Color.FromArgb(rgb));
     public static GraphicsPath Round(Rectangle r,int n){
         var p=new GraphicsPath();int d=n*2;
@@ -49,6 +49,13 @@ static class Art {
         catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
         using(var path=Round(window.ClientRectangle,radius))window.Region=new Region(path);
     }
+    // The taskbar button blinks until the window is opened.
+    public static void Call(Form window){
+        var info=new Flash{Size=(uint)Marshal.SizeOf(typeof(Flash)),Window=window.Handle,Flags=15,Count=5}; // the button and the title, until the window is in front
+        FlashWindowEx(ref info);
+    }
+    [StructLayout(LayoutKind.Sequential)]struct Flash {public uint Size;public IntPtr Window;public uint Flags,Count,Timeout;}
+    [DllImport("user32.dll")]static extern bool FlashWindowEx(ref Flash info);
     [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
     public static HashSet<string> Drawn; // only in the page test
     public static void Type(Graphics g,string text,int x,int y,int w,int h,int size,Color c,bool bold=false,bool center=false){

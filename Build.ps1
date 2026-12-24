@@ -79,12 +79,12 @@ try {
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together.
-    $jobs=foreach($part in 'live','branches','window','progress','update','ghost','ghost-old'){
+    $jobs=foreach($part in 'live','branches','window','progress','upload','update','ghost','ghost-old'){
         Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
     }
     foreach($job in $jobs){$null=$job.Handle}
     $jobs | Wait-Process
-    foreach($part in 'live','branches','window','progress','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
+    foreach($part in 'live','branches','window','progress','upload','update','ghost','ghost-old'){"--- $part";Get-Content "$work/$part.txt" -Encoding UTF8}
     if($jobs | Where-Object ExitCode -ne 0){throw 'Network test failed'}
     # The program started by the update test opens its pages after the test has ended.
     $player="$work/$(Get-Content "$work/update.txt" -TotalCount 1)/player"
