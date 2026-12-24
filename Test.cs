@@ -196,6 +196,11 @@ class Check {
             Action<Window,string> press=(w,text)=>{WaitFor(()=>{Application.DoEvents();return find(w,text)!=null;},"button «"+text+"»",40);find(w,text).PerformClick();Application.DoEvents();};
             Action<Func<bool>,string> until=(done,name)=>WaitFor(()=>{Application.DoEvents();return done();},name,60);
             Func<Window,TextBox[]> fields=w=>w.Controls.OfType<Field>().Select(f=>f.Edit).ToArray();
+            // Windows captures the mouse for every pressed button, also in the parts that do not move the window.
+            Action<string,int,int> mouse=(what,x,y)=>{typeof(Control).GetMethod(what,System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).Invoke(guest,new object[]{new MouseEventArgs(MouseButtons.Left,1,x,y,0)});guest.Capture=what!="OnMouseUp";};
+            var place=guest.Location;mouse("OnMouseDown",400,20);mouse("OnMouseUp",400,20);mouse("OnMouseDown",600,300);mouse("OnMouseMove",602,300);
+            bool jumped=guest.Location!=place;guest.Location=place;mouse("OnMouseUp",602,300);CheckThat(!jumped,"a click on the picture does not move the window");
+            mouse("OnMouseDown",400,20);mouse("OnMouseMove",410,20);bool moved=guest.Location!=place;guest.Location=place;mouse("OnMouseUp",410,20);CheckThat(moved,"the header moves the window");
             CheckThat(find(guest,"Команда")==null&&find(guest,"Публикация")==null,"player has no extra tabs");
             press(boss,"Команда");press(boss,"+ Добавить");
             fields(boss)[0].Text=player.Id;fields(boss)[1].Text="Guest";press(boss,"Добавить");

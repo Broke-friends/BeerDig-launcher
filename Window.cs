@@ -14,7 +14,11 @@ class Window:Form {
     enum Page { Home, Team, Member, Build, Profile, News, Branches }
     const int W=1024,H=598,Rows=5;
     readonly Station s;
-    readonly Bitmap cover,shade,logo;
+    readonly Bitmap cover=new Bitmap(W,H),shade=new Bitmap(W,H),logo;
+    static readonly string[] Scenes={"Valley.png","River.png","Night.png"};
+    int scene;
+    string SceneFile=>Path.Combine(s.Root,"scene.txt");
+    string SceneLabel=>L("Фон  ","Scene  ")+(scene+1)+"/"+Scenes.Length;
     readonly Timer timer=new Timer{Interval=2200};
     readonly bool preview;
     bool working,polling,closing,editor;
@@ -23,7 +27,7 @@ class Window:Form {
     int offset,failures;
     string drawn="",space="";
     Page page;
-    Point drag;
+    Point? drag; // where the header was taken, empty while the window is not being moved
     ActionKey profile,cta;
     string folder="",version="",changelog="",line=Station.MainName;
     TextBox inputId,inputName,source,release,notes,target;
@@ -32,16 +36,17 @@ class Window:Form {
         AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
         ClientSize=new Size(W,H);BackColor=Art.Bg;DoubleBuffered=true;StartPosition=FormStartPosition.CenterScreen;
         KeyPreview=true;Text="BigDig";
-        using(var path=Art.Round(ClientRectangle,18))Region=new Region(path);
-        cover=Art.Landscape(W,H,false);shade=Art.Landscape(W,H,true);logo=Art.Resource("Logo.png");
+        scene=preview?0:ReadScene();
+        Art.Landscape(Scenes[scene],cover,shade);
+        logo=Art.Resource("Logo.png");
         if(File.Exists(Path.Combine(s.Root,"source.txt")))folder=File.ReadAllText(Path.Combine(s.Root,"source.txt"));
         version=DateTime.Now.ToString("yyyy.MM.dd-HHmm");
         if(!s.Host)pending=s.Pending;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         s.Report=msg=>{if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)(()=>Say(msg)));};
-        MouseDown+=(o,e)=>{if(e.Button==MouseButtons.Left&&e.Y<82){drag=e.Location;Capture=true;}};
-        MouseMove+=(o,e)=>{if(Capture&&e.Button==MouseButtons.Left)Location=new Point(Cursor.Position.X-drag.X,Cursor.Position.Y-drag.Y);};
-        MouseUp+=(o,e)=>Capture=false;
+        MouseDown+=(o,e)=>drag=e.Button==MouseButtons.Left&&e.Y<82?e.Location:(Point?)null;
+        MouseMove+=(o,e)=>{if(drag is Point start&&e.Button==MouseButtons.Left)Location=new Point(Cursor.Position.X-start.X,Cursor.Position.Y-start.Y);};
+        MouseUp+=(o,e)=>drag=null;MouseCaptureChanged+=(o,e)=>{if(!Capture)drag=null;};
         KeyDown+=(o,e)=>{if(e.KeyCode==Keys.Escape&&!working)Go(page==Page.Member?Page.Team:Page.Home);};
         timer.Tick+=async(o,e)=>{var look=LookForUpdate();await Poll();await look;};
         Shown+=async(o,e)=>{
@@ -60,9 +65,32 @@ class Window:Form {
             catch(Exception ex){working=false;timer.Start();Say(ex.Message);}
         };
     }
+    protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);Art.Corners(this,18);}
     protected override void Dispose(bool disposing){
         if(disposing){timer.Dispose();cover.Dispose();shade.Dispose();logo.Dispose();}
         base.Dispose(disposing);
+    }
+    int ReadScene(){
+        try{
+            var file=new FileInfo(SceneFile);
+            if(file.Exists&&file.Length<=64)
+                return Math.Max(0,Array.IndexOf(Scenes,File.ReadAllText(file.FullName).Trim()));
+        }catch(Exception e) when(e is IOException||e is UnauthorizedAccessException){}
+        return 0;
+    }
+    void NextScene(){
+        int next=(scene+1)%Scenes.Length;
+        Art.Landscape(Scenes[next],cover,shade);
+        scene=next;
+        // Don't rebuild the page or interrupt a transfer when cycling backgrounds.
+        Controls.OfType<ActionKey>().Single(b=>b.Scene).Text=SceneLabel;
+        Invalidate(true);
+        if(preview)return;
+        try{
+            File.WriteAllText(SceneFile,Scenes[scene]);
+        }catch(Exception e) when(e is IOException||e is UnauthorizedAccessException){
+            Say(L("Не удалось сохранить выбор фона","Could not save your background preference"));
+        }
     }
     void Say(string text){notice=text;Invalidate();}
     string UserName=>s.Host?L("Администратор","Administrator"):s.Name??L("Профиль","Profile");
@@ -115,6 +143,9 @@ class Window:Form {
             case Page.Home:
                 cta=ButtonAt(MainTitle,48,H-109,276,65,MainAction,true,true);cta.Hero=true;
                 if(s.Branches.Length>1)ButtonAt(L("Ветка:  ","Branch:  ")+s.Current.Name+"   ▾",340,H-101,268,49,()=>Navigate(Page.Branches),false,true);
+                var background=ButtonAt(SceneLabel,W-139,H-61,116,38,NextScene,false,true);
+                background.Chrome=background.Scene=true;
+                background.AccessibleName=L("Сменить фон","Change background");
                 offered=HasUpdate;
                 if(offered){
                     ButtonAt(L("Обновить","Update"),612,88,122,36,UpdateLauncher,true);
@@ -323,6 +354,7 @@ class Window:Form {
         base.OnPaint(e);
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBicubic;
         g.DrawImageUnscaled(page==Page.Home?cover:shade,0,0);
+        Art.Type(g,L("Лаунчер ","Launcher ")+s.App,W/2-150,574,300,18,12,Art.Dim,false,true);
         void TextAt(string text,int x,int y,int w,int h,int size,bool bold=false,Color? color=null){
             Art.Type(g,text,x,y,w,h,size,color??Art.Light,bold);
         }
@@ -355,7 +387,7 @@ class Window:Form {
             TextAt(!s.Host&&s.Name==null?L("Отправь ID администратору, чтобы получить доступ","Send your ID to the administrator to get access"):UserName+"    /    "+UserRole,229,206,545,29,16,true,Art.Amber);
             Note(L("ID устройства","Device ID"),229,254);
             TextAt(s.Id,229,278,563,36,13,true);
-            Note(notice.Length>0?notice:L("Лаунчер ","Launcher ")+Station.AppVersion,229,400,385);return;
+            Note(notice,229,400,385);return;
         }
         if(page==Page.News){
             Card(195,126,634,343);
@@ -436,7 +468,7 @@ class Window:Form {
         if(Answer!=null)return Answer(title);
         using(var dialog=new Form{Text=title,FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,BackColor=Art.Card,
             StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(500,233)}){
-            using(var border=Art.Round(dialog.ClientRectangle,14))dialog.Region=new Region(border);
+            dialog.HandleCreated+=(o,e)=>Art.Corners(dialog,14);
             dialog.Controls.Add(new Label{Text=title,Left=24,Top=21,Width=452,Height=34,ForeColor=Art.Amber,Font=new Font("Segoe UI",18,FontStyle.Bold,GraphicsUnit.Pixel)});
             var details=new Field(456,98,message,true,""){Left=22,Top=57};details.Edit.ReadOnly=true;
             dialog.Controls.Add(details);
@@ -519,6 +551,14 @@ class Window:Form {
         s.Master.Installed=new XElement("release",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"));
         title(L("Играть","Play"),"Play action");shot("play");
         Controls.OfType<ActionKey>().Single(b=>b.Text==L("Позже","Later")).PerformClick();if(offered)throw new Exception("Postponed update");
+        var background=Controls.OfType<ActionKey>().Single(b=>b.Scene);
+        bool showScenes=role=="player"&&language=="ru-";
+        if(showScenes)shot("home");
+        for(int i=1;i<=Scenes.Length;i++){
+            background.PerformClick();
+            if(scene!=i%Scenes.Length||background.Text!=SceneLabel||page!=Page.Home||offered)throw new Exception("Background switch "+i);
+            if(showScenes&&scene!=0)shot(Path.GetFileNameWithoutExtension(Scenes[scene]).ToLowerInvariant());
+        }
         Controls.OfType<ActionKey>().Single(b=>b.Text.StartsWith(L("Ветка:","Branch:"))).PerformClick();shot("branches");
         int drops=Controls.OfType<ActionKey>().Count(b=>b.Text==(role=="owner"?L("Закрыть","Close"):L("Удалить","Remove"))),picks=Controls.OfType<ActionKey>().Count(b=>b.Text==L("Выбрать","Choose"));
         if(page!=Page.Branches||drops!=(role=="owner"?2:3)||picks!=s.Branches.Length-1)throw new Exception("Branch page of "+role+": "+drops+", "+picks);
