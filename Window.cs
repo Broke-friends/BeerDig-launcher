@@ -160,11 +160,12 @@ class Window:Form {
     }
     bool HasUpdate=>s.Update!=""&&s.Update!=postponed;
     internal static string LaunchArguments=""; // only for the update test
+    internal static TimeSpan LookEvery=TimeSpan.FromMinutes(5); // GitHub allows 60 questions an hour from one address
     DateTime nextLook;
     async Task LookForUpdate(){
         if(working||closing||DateTime.UtcNow<nextLook)return;
-        nextLook=DateTime.UtcNow.AddMinutes(30);
-        if(!await Task.Run(()=>s.CheckUpdate()))nextLook=DateTime.UtcNow.AddMinutes(5);
+        nextLook=DateTime.UtcNow+LookEvery;
+        await Task.Run(()=>s.CheckUpdate());
         if(!working&&!closing&&page==Page.Home&&offered!=HasUpdate)Go(page);
     }
     // The new program waits until this one is closed. An unfinished download continues after the restart.

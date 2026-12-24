@@ -269,11 +269,14 @@ class Check {
             web.Zip=pack(built,built);web.Digest=Sum(web.Zip);player.CheckUpdate();Refused(player,"another engine");
             web.Zip=good;web.Digest=Sum(good);web.Tag="v7.7.7";player.CheckUpdate();Refused(player,"version differs from the release");
             web.Tag="v"+Station.AppVersion;player.Latest="http://127.0.0.1:1/";CheckThat(!player.CheckUpdate(),"no answer is not an error");
-            player.Latest=site+"latest";player.App=Station.AppVersion;player.CheckUpdate();CheckThat(player.Update=="","nothing to install");player.App="0.0.1";
+            player.Latest=site+"latest";player.App=Station.AppVersion;player.CheckUpdate();CheckThat(player.Update=="","nothing to install");
+            Window.LookEvery=TimeSpan.FromSeconds(3);
             using(var guest=new Window(player,false)){
                 guest.StartPosition=FormStartPosition.Manual;guest.Location=new System.Drawing.Point(-16000,-16000);guest.ShowInTaskbar=false;guest.Show();
                 Func<string,ActionKey> find=text=>guest.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled);
-                WaitFor(()=>{Application.DoEvents();return find("Обновить")!=null&&find("Позже")!=null;},"the window offers the new version",30);guest.Snapshot("bar.png");
+                var quiet=Stopwatch.StartNew();while(quiet.Elapsed.TotalSeconds<5){Application.DoEvents();Thread.Sleep(50);}
+                CheckThat(find("Позже")==null,"no bar while there is nothing new");player.App="0.0.1";
+                WaitFor(()=>{Application.DoEvents();return find("Обновить")!=null&&find("Позже")!=null;},"a version released later appears in the open window",30);guest.Snapshot("bar.png");
                 Window.LaunchArguments=" --ui-test player";find("Обновить").PerformClick();
                 WaitFor(()=>{Application.DoEvents();return !guest.Visible;},"old launcher closed itself",30);
             }
