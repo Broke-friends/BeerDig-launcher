@@ -77,27 +77,89 @@ static class Art {
         return img;
     }
 }
-sealed class ActionKey:Button {
-    public bool Primary,Chrome;
+sealed class ActionKey:Control,IButtonControl {
+    bool primary,hover,held,space;
+    public bool Chrome;
     public Bitmap Header;
-    bool hover,held;
-    public ActionKey(){SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Opaque,true);BackColor=Art.Card;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;UseMnemonic=false;}
-    protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
-    protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=held=false;Invalidate();}
-    protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);held=true;Invalidate();}
-    protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);held=false;Invalidate();}
+    public bool Primary {
+        get=>primary;
+        set{if(primary!=value){primary=value;Invalidate();}}
+    }
+    public DialogResult DialogResult {get;set;}
+    public void NotifyDefault(bool value){}
+    public void PerformClick(){if(CanSelect)OnClick(EventArgs.Empty);}
+    public ActionKey(){
+        SetStyle(ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Opaque|
+            ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw|ControlStyles.Selectable,true);
+        SetStyle(ControlStyles.StandardDoubleClick,false);
+        BackColor=Art.Card;Cursor=Cursors.Hand;TabStop=true;AccessibleRole=AccessibleRole.PushButton;
+    }
+    protected override void OnSizeChanged(EventArgs e){
+        base.OnSizeChanged(e);
+        // Keep the native control's rectangular corners out of the parent surface.
+        if(Width>18&&Height>18)using(var clip=Art.Round(ClientRectangle,8))Region=new Region(clip);
+    }
+    protected override void OnClick(EventArgs e){
+        if(!Enabled)return;
+        if(DialogResult!=DialogResult.None&&FindForm() is Form form)form.DialogResult=DialogResult;
+        base.OnClick(e);
+    }
+    protected override bool ProcessDialogKey(Keys key){
+        if(key==Keys.Enter){PerformClick();return true;}
+        return base.ProcessDialogKey(key);
+    }
+    protected override void OnKeyDown(KeyEventArgs e){
+        if(e.KeyCode==Keys.Space){space=true;e.Handled=true;Invalidate();}
+        base.OnKeyDown(e);
+    }
+    protected override void OnKeyUp(KeyEventArgs e){
+        if(e.KeyCode==Keys.Space&&space){space=false;e.Handled=true;Invalidate();PerformClick();}
+        base.OnKeyUp(e);
+    }
+    protected override void OnLostFocus(EventArgs e){space=held=false;base.OnLostFocus(e);Invalidate();}
+    protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+    protected override void OnEnabledChanged(EventArgs e){held=hover=space=false;base.OnEnabledChanged(e);Invalidate();}
+    protected override void OnMouseCaptureChanged(EventArgs e){if(!Capture)held=false;base.OnMouseCaptureChanged(e);Invalidate();}
+    protected override void OnMouseEnter(EventArgs e){hover=true;base.OnMouseEnter(e);Invalidate();}
+    protected override void OnMouseLeave(EventArgs e){hover=false;base.OnMouseLeave(e);Invalidate();}
+    protected override void OnMouseDown(MouseEventArgs e){held=e.Button==MouseButtons.Left;base.OnMouseDown(e);Invalidate();}
+    protected override void OnMouseUp(MouseEventArgs e){held=false;base.OnMouseUp(e);Invalidate();}
+    Color Fill(bool enabled,bool hot,bool down){
+        if(!enabled)return Primary?Art.C(0xbf893d):Art.C(0x293139);
+        if(Primary)return down?Art.C(0xe99d30):hot?Art.C(0xffcd6b):Art.Amber;
+        if(Chrome)return hot&&Text=="×"?Art.C(0xc55146):hot?Art.C(0x48525b):Art.C(0x222930);
+        return down?Art.C(0x303944):hot?Art.C(0x455462):Art.C(0x35404b);
+    }
     protected override void OnPaint(PaintEventArgs e){
-        var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-        // Paint the actual surface before blending the rounded perimeter, even on partial repaints.
+        PaintFace(e.Graphics,Enabled,hover||(Focused&&ShowFocusCues),space||(held&&hover));
+    }
+    void PaintFace(Graphics g,bool enabled,bool hot,bool down){
         if(Header!=null)g.DrawImageUnscaled(Header,-Left,-Top);
-        else using(var surface=new SolidBrush(Art.Card))g.FillRectangle(surface,ClientRectangle);
-        Color bg=Primary?Art.Amber:Chrome?Art.Well:Art.C(0x303942);
-        if(Enabled&&hover)bg=Text=="×"?Art.C(0xc55146):ControlPaint.Light(bg,.18f);
-        if(held||!Enabled)bg=ControlPaint.Dark(bg,.12f);
-        Color fg=Primary?Art.Bg:!Enabled?Art.Dim:Text=="Удалить"?Art.C(0xffab97):Art.Light;
-        Art.Tile(g,new Rectangle(1,1,Width-3,Height-3),bg,Focused&&ShowFocusCues?Art.Amber:Primary?bg:ControlPaint.Light(bg,.08f),8);
-        var r=ClientRectangle;if(held)r.Offset(0,1);
+        else g.Clear(Art.Card);
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        using(var path=Art.Round(new Rectangle(1,1,Width-2,Height-2),8))
+        using(var brush=new SolidBrush(Fill(enabled,hot,down)))g.FillPath(brush,path);
+        Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text=="Удалить"?Art.C(0xffb49e):Art.Light;
+        var r=ClientRectangle;if(down)r.Offset(0,1);
         TextRenderer.DrawText(g,Text,Font,r,fg,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+    }
+    // A flat face must blend directly into its background, without a dark intermediate line.
+    internal void CheckEdges(){
+        using(var bmp=new Bitmap(Width,Height))
+        using(var g=Graphics.FromImage(bmp)){
+            for(int state=0;state<4;state++){
+                bool enabled=state!=3,hot=state==1,down=state==2;
+                PaintFace(g,enabled,hot,down);
+                var fill=Fill(enabled,hot,down);
+                for(int y=0;y<Height;y++)for(int x=0;x<Width;x++){
+                    if(Math.Min(Math.Min(x,Width-1-x),Math.Min(y,Height-1-y))>=5)continue;
+                    var bg=Header==null?Art.Card:Header.GetPixel(Left+x,Top+y);
+                    var p=bmp.GetPixel(x,y);
+                    if(p.R+2<Math.Min(bg.R,fill.R)||p.G+2<Math.Min(bg.G,fill.G)||p.B+2<Math.Min(bg.B,fill.B))
+                        throw new Exception($"Dark edge {Text} at {x},{y}, state {state}");
+                }
+            }
+        }
     }
 }
 sealed class Meter:Control {

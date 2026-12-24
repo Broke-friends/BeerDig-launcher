@@ -22,9 +22,9 @@ class Window:Form {
     readonly Label state,versions;
     readonly TextBox peers;
     readonly TextBox entry,alias,notes,path,number;
-    readonly Button main,play;
+    readonly ActionKey main,play;
     readonly Meter bar;
-    readonly Button devices;
+    readonly ActionKey devices;
     readonly TextBox speed;
     bool working,polling,closing,ready,current;
     string seen;
@@ -132,7 +132,7 @@ class Window:Form {
         var field=new Field(w,h,text,multi,placeholder){Left=x,Top=y};
         Controls.Add(field);controls.Add(field.Edit);return field.Edit;
     }
-    Button Btn(string name,int x,int y,int w,int h,bool primary,Action act,bool chrome=false){
+    ActionKey Btn(string name,int x,int y,int w,int h,bool primary,Action act,bool chrome=false){
         var b=new ActionKey{Text=name,Left=x,Top=y,Width=w,Height=h,Primary=primary,Chrome=chrome,Header=chrome?banner:null,Font=new Font("Segoe UI",chrome?19:primary?16:14,FontStyle.Bold,GraphicsUnit.Pixel)};
         b.Click+=(o,e)=>{try{act();}catch(Exception ex){state.Text=ex.Message;}};
         Controls.Add(b);if(!chrome)controls.Add(b);return b;
@@ -140,8 +140,8 @@ class Window:Form {
     void Lock(bool value){
         foreach(var c in controls)c.Enabled=!value;
         if(!value){
-            ((ActionKey)play).Primary=!host&&current&&ready;
-            ((ActionKey)main).Primary=!((ActionKey)play).Primary;
+            play.Primary=!host&&current&&ready;
+            main.Primary=!play.Primary;
             main.Enabled=host||ready;
             play.Enabled=host||File.Exists(Path.Combine(s.Game,"BigDig.exe"));
             play.Text=host?(s.Running?"Остановить":"Начать раздачу"):"Играть";
@@ -231,6 +231,7 @@ class Window:Form {
                         using(var image=new Bitmap(window.Width,window.Height)){
                             window.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));
                             foreach(var button in window.Controls.OfType<ActionKey>()){
+                                button.CheckEdges();
                                 foreach(int x in new[]{button.Left,button.Right-1})
                                 foreach(int y in new[]{button.Top,button.Bottom-1}){
                                     Color expected=button.Chrome?window.banner.GetPixel(x,y):Art.Card;
