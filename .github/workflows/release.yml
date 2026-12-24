@@ -1,0 +1,77 @@
+name: Release
+
+# Every change of the program in main becomes a release. The launchers of all players then offer to update.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.github/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Releases are made one after another, otherwise two of them could take the same number.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $last = gh release view --json tagName --jq .tagName
+          if ($LASTEXITCODE) { throw 'Cannot read the latest release' }
+          git merge-base --is-ancestor HEAD $last
+          if ($LASTEXITCODE -eq 0) { "This commit is already in $last"; exit 0 }
+          $source = [version][regex]::Match((Get-Content Release.cs -Raw), 'AppVersion="(\d+\.\d+\.\d+)"').Groups[1].Value
+          $old = [version]$last.TrimStart('v')
+          # A higher number in Release.cs starts a new series. Otherwise the last digit grows by itself.
+          $new = if ($source -gt $old) { $source } else { [version]::new($old.Major, $old.Minor, $old.Build + 1) }
+          "$last -> v$new"
+          "last=$last", "new=$new" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Build and test
+        if: steps.version.outputs.new
+        env:
+          VERSION: ${{ steps.version.outputs.new }}
+        run: ./Build.ps1 -Version $env:VERSION -NetworkTest
+
+      - name: Publish
+        if: steps.version.outputs.new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.new }}
+          LAST: ${{ steps.version.outputs.last }}
+        run: |
+          $zip = 'dist/BigDigLauncher.zip'
+          $files = & "$env:SystemRoot/System32/tar.exe" -tf $zip
+          if ($files.Count -ne 6 -or $files -match 'team\.txt|Storage') { throw "Wrong archive: $files" }
+          $built = (Get-Item dist/BigDigLauncher/BigDigLauncher.exe).VersionInfo.FileVersion
+          if ($built -ne $env:VERSION) { throw "Wrong version of the program: $built" }
+          $notes = @(
+            'Если лаунчер уже 0.3.2 или новее, нажми «Обновить» на вкладке «Игра». Иначе скачай **BigDigLauncher.zip**, закрой лаунчер и замени `BigDigLauncher.exe` в той же папке, где лежит `Storage`.'
+            ''
+            'Новому игроку нужен архив от администратора команды: Профиль → Архив игрока.'
+            ''
+            '## Изменения'
+            ''
+            git log --no-merges --format='- %s' "$env:LAST..HEAD"
+          )
+          $notes | Set-Content notes.md -Encoding utf8
+          gh release create "v$env:VERSION" $zip --target $env:GITHUB_SHA --title "BigDig Launcher $env:VERSION" --notes-file notes.md --latest
+          if ($LASTEXITCODE) { throw 'The release was not created' }
