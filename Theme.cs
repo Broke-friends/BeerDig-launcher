@@ -22,12 +22,10 @@ static class Art {
         using(var stream=typeof(Art).Assembly.GetManifestResourceStream(name))
         using(var img=Image.FromStream(stream))return new Bitmap(img);
     }
-    // The buttons share the window's bitmaps. Repaint in place and decode only the active scene.
-    public static void Landscape(string name,Bitmap cover,Bitmap shade){
-        int width=cover.Width,height=cover.Height;
-        using(var g=Graphics.FromImage(cover))
-        using(var stream=typeof(Art).Assembly.GetManifestResourceStream(name))
-        using(var photo=Image.FromStream(stream)){
+    public static Bitmap Landscape(int width,int height,bool dim){
+        var bitmap=new Bitmap(width,height);
+        using(var g=Graphics.FromImage(bitmap))
+        using(var photo=Resource("Valley.png")){
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;
             float scale=Math.Max((float)width/photo.Width,(float)height/photo.Height);
             int w=(int)Math.Ceiling(photo.Width*scale),h=(int)Math.Ceiling(photo.Height*scale);
@@ -40,12 +38,9 @@ static class Art {
                     Colors=new[]{Color.FromArgb(183,dark),Color.FromArgb(0,dark),Color.FromArgb(0,dark),Color.FromArgb(230,dark)}};
                 g.FillRectangle(fade,area);
             }
+            if(dim)using(var bg=new SolidBrush(Color.FromArgb(215,12,17,20)))g.FillRectangle(bg,area);
         }
-        using(var g=Graphics.FromImage(shade))
-        using(var bg=new SolidBrush(Color.FromArgb(215,12,17,20))){
-            g.DrawImageUnscaled(cover,0,0);
-            g.FillRectangle(bg,0,0,width,height);
-        }
+        return bitmap;
     }
     // Windows 11 rounds a window smoothly. Older versions can only cut the corners off along the pixels.
     public static void Corners(Form window,int radius){
@@ -70,7 +65,7 @@ static class Art {
 }
 sealed class ActionKey:Control,IButtonControl {
     bool primary,hover,held,space;
-    public bool Chrome,Profile,Hero,Plain,Scene;
+    public bool Chrome,Profile,Hero,Plain;
     public string Subtitle="";
     public Bitmap Header;
     public bool Primary {
@@ -153,17 +148,6 @@ sealed class ActionKey:Control,IButtonControl {
             return;
         }
         Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text==L("Удалить","Remove")?Art.C(0xffb49e):Art.Light;
-        if(Scene){
-            int y=Height/2+(down?1:0);
-            using(var pen=new Pen(Art.Amber,1.6f){LineJoin=LineJoin.Round})
-            using(var frame=Art.Round(new Rectangle(13,y-7,18,14),3)){
-                g.DrawPath(pen,frame);
-                g.DrawEllipse(pen,17,y-4,2,2);
-                g.DrawLines(pen,new[]{new Point(14,y+5),new Point(20,y),new Point(23,y+3),new Point(27,y-1),new Point(31,y+3)});
-            }
-            TextRenderer.DrawText(g,Text,Font,new Rectangle(36,down?1:0,Width-43,Height),fg,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-            return;
-        }
         if(Sign(g,(Width-1)/2f,(Height-1)/2f+(down?1:0),fg))return;
         var r=ClientRectangle;if(down)r.Offset(0,1);
         TextRenderer.DrawText(g,Text,Font,r,fg,TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);

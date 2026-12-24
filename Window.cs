@@ -14,11 +14,7 @@ class Window:Form {
     enum Page { Home, Team, Member, Build, Profile, News, Branches }
     const int W=1024,H=598,Rows=5;
     readonly Station s;
-    readonly Bitmap cover=new Bitmap(W,H),shade=new Bitmap(W,H),logo;
-    static readonly string[] Scenes={"Valley.png","River.png","Night.png"};
-    int scene;
-    string SceneFile=>Path.Combine(s.Root,"scene.txt");
-    string SceneLabel=>L("Фон  ","Scene  ")+(scene+1)+"/"+Scenes.Length;
+    readonly Bitmap cover,shade,logo;
     readonly Timer timer=new Timer{Interval=2200};
     readonly bool preview;
     bool working,polling,closing,editor;
@@ -36,9 +32,7 @@ class Window:Form {
         AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
         ClientSize=new Size(W,H);BackColor=Art.Bg;DoubleBuffered=true;StartPosition=FormStartPosition.CenterScreen;
         KeyPreview=true;Text="BigDig";
-        scene=preview?0:ReadScene();
-        Art.Landscape(Scenes[scene],cover,shade);
-        logo=Art.Resource("Logo.png");
+        cover=Art.Landscape(W,H,false);shade=Art.Landscape(W,H,true);logo=Art.Resource("Logo.png");
         if(File.Exists(Path.Combine(s.Root,"source.txt")))folder=File.ReadAllText(Path.Combine(s.Root,"source.txt"));
         version=DateTime.Now.ToString("yyyy.MM.dd-HHmm");
         if(!s.Host)pending=s.Pending;
@@ -69,28 +63,6 @@ class Window:Form {
     protected override void Dispose(bool disposing){
         if(disposing){timer.Dispose();cover.Dispose();shade.Dispose();logo.Dispose();}
         base.Dispose(disposing);
-    }
-    int ReadScene(){
-        try{
-            var file=new FileInfo(SceneFile);
-            if(file.Exists&&file.Length<=64)
-                return Math.Max(0,Array.IndexOf(Scenes,File.ReadAllText(file.FullName).Trim()));
-        }catch(Exception e) when(e is IOException||e is UnauthorizedAccessException){}
-        return 0;
-    }
-    void NextScene(){
-        int next=(scene+1)%Scenes.Length;
-        Art.Landscape(Scenes[next],cover,shade);
-        scene=next;
-        // Don't rebuild the page or interrupt a transfer when cycling backgrounds.
-        Controls.OfType<ActionKey>().Single(b=>b.Scene).Text=SceneLabel;
-        Invalidate(true);
-        if(preview)return;
-        try{
-            File.WriteAllText(SceneFile,Scenes[scene]);
-        }catch(Exception e) when(e is IOException||e is UnauthorizedAccessException){
-            Say(L("Не удалось сохранить выбор фона","Could not save your background preference"));
-        }
     }
     void Say(string text){notice=text;Invalidate();}
     string UserName=>s.Host?L("Администратор","Administrator"):s.Name??L("Профиль","Profile");
@@ -143,9 +115,6 @@ class Window:Form {
             case Page.Home:
                 cta=ButtonAt(MainTitle,48,H-109,276,65,MainAction,true,true);cta.Hero=true;
                 if(s.Branches.Length>1)ButtonAt(L("Ветка:  ","Branch:  ")+s.Current.Name+"   ▾",340,H-101,268,49,()=>Navigate(Page.Branches),false,true);
-                var background=ButtonAt(SceneLabel,W-139,H-61,116,38,NextScene,false,true);
-                background.Chrome=background.Scene=true;
-                background.AccessibleName=L("Сменить фон","Change background");
                 offered=HasUpdate;
                 if(offered){
                     ButtonAt(L("Обновить","Update"),612,88,122,36,UpdateLauncher,true);
@@ -551,14 +520,6 @@ class Window:Form {
         s.Master.Installed=new XElement("release",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"));
         title(L("Играть","Play"),"Play action");shot("play");
         Controls.OfType<ActionKey>().Single(b=>b.Text==L("Позже","Later")).PerformClick();if(offered)throw new Exception("Postponed update");
-        var background=Controls.OfType<ActionKey>().Single(b=>b.Scene);
-        bool showScenes=role=="player"&&language=="ru-";
-        if(showScenes)shot("home");
-        for(int i=1;i<=Scenes.Length;i++){
-            background.PerformClick();
-            if(scene!=i%Scenes.Length||background.Text!=SceneLabel||page!=Page.Home||offered)throw new Exception("Background switch "+i);
-            if(showScenes&&scene!=0)shot(Path.GetFileNameWithoutExtension(Scenes[scene]).ToLowerInvariant());
-        }
         Controls.OfType<ActionKey>().Single(b=>b.Text.StartsWith(L("Ветка:","Branch:"))).PerformClick();shot("branches");
         int drops=Controls.OfType<ActionKey>().Count(b=>b.Text==(role=="owner"?L("Закрыть","Close"):L("Удалить","Remove"))),picks=Controls.OfType<ActionKey>().Count(b=>b.Text==L("Выбрать","Choose"));
         if(page!=Page.Branches||drops!=(role=="owner"?2:3)||picks!=s.Branches.Length-1)throw new Exception("Branch page of "+role+": "+drops+", "+picks);
