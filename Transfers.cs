@@ -42,7 +42,7 @@ sealed partial class Station {
     Delivery SignalFrom(string id,string grant){
         try{
             var info=new FileInfo(Path.Combine(StateOf(id),StateFile));
-            if(!info.Exists||info.Length>65536)return null;
+            if(!info.Exists||info.Length>1048576)return null;
             using(var reader=XmlReader.Create(info.FullName,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit})){
                 var e=XElement.Load(reader).Element("upload");
                 string req=(string)e?.Attribute("submission");

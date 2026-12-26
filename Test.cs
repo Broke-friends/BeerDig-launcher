@@ -39,6 +39,8 @@ class Check {
             else if(mode=="branches")Lines(engine);
             else if(mode=="cancel"){Cancellation(engine);ParallelUploads(engine);}
             else if(mode=="cancel-ui")CancelWindow(engine);
+            else if(mode=="delta"){DeltaUpdate(engine);DeltaRestart(engine);}
+            else if(mode=="delta-real")RealUpdate(engine,args[2],args[3]);
             else if(mode=="download")DownloadWindow(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="desk")Desk(engine);
@@ -301,6 +303,135 @@ class Check {
             }
             owner.Remove(owner.Master);
             CheckThat(!owner.Master.Playable&&owner.Master.Cached&&Station.Version(owner.Offer)=="2","owner uninstalled locally without unpublishing");
+        }
+    }
+    static void DeltaRestart(string engine){
+        using(var host=new Station("restart-owner",true,engine){Local=true,Port=34481,DeltaMinimum=1,Limit=3600}){
+            byte[] original=new byte[16*1048576],extra=new byte[14*1048576];
+            new Random(91).NextBytes(original);new Random(92).NextBytes(extra);
+            Game("src",original);host.Publish("src","old","");
+            using(var player=new Station("restart-tester",false,engine){Local=true,Port=34482}){
+                Meet(host,player,"Restart");host.Member(player.Id,"Restart",false);
+                host.Start();player.Start();
+                WaitFor(()=>{host.Poll();player.Poll();return player.Offer!=null;},"restart test offer");
+                player.SetDownload(true);
+                WaitFor(()=>{host.Poll();return player.Poll()=="apply";},"restart test install");player.Apply();
+                Game("src",extra.Concat(original).ToArray());host.Publish("src","new","");
+                WaitFor(()=>{host.Poll();player.Poll();return player.Master.Delta?.Plan!=null;},"restart test plan");
+                player.SetDownload(true);
+                WaitFor(()=>{host.Poll();player.Poll();return player.Master.Progress>0&&player.Master.Progress<100;},"interrupt partial patch");
+            }
+            using(var player=new Station("restart-tester",false,engine){Local=true,Port=34482}){
+                player.Loopback[host.Id]=host.Port;
+                CheckThat(player.Download&&player.Master.UsePatch,"retained transfer mode across restart");
+                player.Start();
+                WaitFor(()=>{host.Poll();return player.Poll()=="apply";},"resumed packet after restart",100);
+                var path=Path.Combine(player.Root,"Delta","Packets",player.Master.Delta.Plan.Id,"data.bin");
+                using(var f=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite)){
+                    int first=f.ReadByte();f.Position=0;f.WriteByte((byte)(first^1));
+                }
+                Fails("tampered packet",()=>player.Apply());
+                CheckThat(Station.Version(player.Read(player.Game))=="old"&&!player.Download&&player.Master.Delta==null,"bad patch cannot replace installed game");
+                WaitFor(()=>{host.Poll();player.Poll();return player.Master.Delta?.Plan!=null;},"rescan after verification failure");
+                player.SetDownload(true);
+                WaitFor(()=>{host.Poll();return player.Poll()=="apply";},"clean download after rejection",100);
+                player.Apply();
+                CheckThat(Station.Version(player.Read(player.Game))=="new","verified after clean retry");
+            }
+        }
+    }
+    static void DeltaUpdate(string engine){
+        using(var host=new Station("a",true,engine){Local=true,Port=34461,DeltaMinimum=1})
+        using(var p=new Station("b",false,engine){Local=true,Port=34462})
+        using(var other=new Station("c",false,engine){Local=true,Port=34463}){
+            var original=new byte[32*1048576];new Random(44).NextBytes(original);Game("src",original);
+            Meet(host,p,"Tester");Meet(host,other,"Guest");
+            host.Member(p.Id,"Tester",false);host.Member(other.Id,"Guest",false);
+            host.Publish("src","1","");
+            host.Start();p.Start();other.Start();
+            void Together(Func<bool> done,string name){
+                WaitFor(()=>{host.Poll();p.Poll();other.Poll();return done();},name,100);
+            }
+            Together(()=>p.Offer!=null&&other.Offer!=null,"initial offer");
+            p.SetDownload(true);other.SetDownload(true);
+            Together(()=>p.Ready!=null&&other.Ready!=null,"initial download for both");
+            p.Apply();other.Apply();
+            var middle=new byte[1048576];new Random(11).NextBytes(middle);
+            Game("src",middle);host.Publish("src","skipped","");
+            var added=new byte[6*1048576+123];new Random(95).NextBytes(added);
+            var target=added.Concat(original).ToArray();
+            Game("src",target);host.Publish("src","3","");
+            long before=p.Received();
+            Together(()=>p.Master.Delta?.Plan!=null&&other.Master.Delta?.Plan!=null&&Station.Version(p.Offer)=="3"&&Station.Version(other.Offer)=="3","computed plans before update");
+            long planned=p.Master.Delta.Plan.Bytes;
+            CheckThat(planned>=added.Length&&planned<9*1048576&&p.Received()-before<1048576,"detect shifted blocks without downloading game");
+            p.SetDownload(true);other.SetDownload(true);
+            CheckThat(p.Master.UsePatch&&other.Master.UsePatch,"both use patch");
+            p.CancelDownload(p.Master);
+            CheckThat(!p.Download&&!File.Exists(p.Master.Mark)&&p.Master.Playable,"cancel keeps old build");
+            Together(()=>other.Ready!=null,"other player not interrupted");
+            other.Apply();
+            CheckThat(File.ReadAllBytes(Path.Combine(other.Game,"UnityPlayer.dll")).SequenceEqual(target),"other player installed correct bytes");
+            p.SetDownload(true);
+            Together(()=>p.Ready!=null,"resubmitted patch");
+            CheckThat(p.Received()-before<12*1048576,"actual traffic below 12 MiB: "+(p.Received()-before));
+            using(var cancel=new CancellationTokenSource()){
+                p.Report=_=>cancel.Cancel();
+                try{p.Apply(p.Master,cancel.Token);throw new Exception("accepted cancelled install");}catch(OperationCanceledException){}
+                p.Report=_=>{};
+            }
+            CheckThat(!Directory.Exists(p.Cache+".next")&&Station.Version(p.Read(p.Game))=="1","cancelled reconstruction preserved original");
+            p.SetDownload(true);
+            Together(()=>p.Ready!=null,"resume staged patch");
+            p.Apply();
+            CheckThat(Station.Version(p.Read(p.Game))=="3"&&File.ReadAllBytes(Path.Combine(p.Game,"UnityPlayer.dll")).SequenceEqual(target),"updated directly from old version");
+            host.Publish("src","4","");
+            Together(()=>p.Master.Delta?.Plan!=null&&Station.Version(p.Offer)=="4","identical update plan");
+            CheckThat(p.Master.Delta.Plan.Bytes==0,"no payload needed");
+            p.SetDownload(true);Together(()=>p.Ready!=null,"offline reuse ready");p.Apply();
+            CheckThat(Station.Version(p.Read(p.Game))=="4","metadata-only update");
+        }
+    }
+    // Measure both the catalog exchange and the update on two isolated loopback peers.
+    // The local first install is deliberately outside the traffic counter.
+    static void RealUpdate(string engine,string old,string current){
+        using(var host=new Station("owner",true,engine){Local=true,Port=34471})
+        using(var player=new Station("client",false,engine){Local=true,Port=34472}){
+            Meet(host,player,"Tester");host.Member(player.Id,"Tester",false);
+            var clock=Stopwatch.StartNew();
+            Action<string> note=s=>Console.WriteLine(clock.Elapsed.ToString(@"hh\:mm\:ss")+"   "+s);
+            note("Preparing old build");host.Publish(old,"before","");
+            note("Initial size "+Station.Size(host.Offer));
+            Directory.Move(host.Cache,player.Cache);
+            player.Apply();
+            note("Preparing new build");host.Publish(current,"after","");
+            note("New size "+Station.Size(host.Offer)+" files "+host.Offer.Elements("file").Count());
+            host.Report=note;
+            host.Start();player.Start();
+            long previous=0;
+            WaitFor(()=>{
+                host.Poll();player.Poll();
+                if(clock.ElapsedMilliseconds>previous+10000){previous=clock.ElapsedMilliseconds;note(player.UpdateSize(player.Master)+" net "+player.Received());}
+                if(player.Master.Delta?.Failure.Length>0)throw new Exception(player.Master.Delta.Failure);
+                return player.Master.Delta?.Plan!=null;
+            },"index and comparison",1500);
+            var plan=player.Master.Delta.Plan;
+            long before=player.Received();
+            note("Catalog traffic "+before+" expected patch "+plan.Bytes+" reused "+(Station.Size(host.Offer)-plan.Bytes));
+            player.SetDownload(true);
+            CheckThat(player.Master.UsePatch,"using delta");
+            WaitFor(()=>{
+                host.Poll();bool done=player.Poll()=="apply";
+                if(clock.ElapsedMilliseconds>previous+5000){previous=clock.ElapsedMilliseconds;note(player.Master.Hint+" net "+player.Received());}
+                return done;
+            },"payload",2400);
+            long total=player.Received();
+            note("Network bytes including index "+total+", payload phase "+(total-before));
+            CheckThat(total<Station.Size(host.Offer),"less traffic than full build");
+            using(var verify=new CancellationTokenSource())player.Apply(player.Master,verify.Token);
+            CheckThat(Station.Version(player.Master.Installed)=="after"&&Station.Revision(player.Master.Installed)==Station.Revision(host.Offer),"verified and installed exact release");
+            WaitFor(()=>{host.Poll();player.Poll();return Row(host,"Tester").Version=="after"&&!Directory.EnumerateFiles(Path.Combine(host.Root,"Delta","Packets"),"data.bin",SearchOption.AllDirectories).Any();},"host released temporary packet",60);
+            note("Finished");
         }
     }
     static void Lines(string engine){

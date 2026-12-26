@@ -205,7 +205,7 @@ class Window:Form {
         if(profile!=null&&!profile.IsDisposed){profile.Text=UserName;profile.Subtitle=UserRole;profile.Invalidate();}
         if(cta!=null&&!cta.IsDisposed){
             cta.Text=MainTitle;
-            cta.Enabled=!working&&!s.Download&&!Barred&&(Installed||s.Offer!=null);
+            cta.Enabled=!working&&!s.Download&&!Barred&&!s.Planning(s.Current)&&(Installed||s.Offer!=null);
         }
         RefreshDownload();RefreshTransfer();
         Invalidate();
@@ -631,7 +631,7 @@ class Window:Form {
         // The owner already has the files on this computer, a player receives them from the owner.
         var b=s.Current;
         if(s.Host)await Install(b);
-        else await Work(()=>{s.SetDownload(b,true);s.Start();if(repair)s.Repair(b);},"");
+        else await Work(()=>{s.SetDownload(b,true,repair);s.Start();if(repair)s.Repair(b);},"");
     }
     async Task Install(Branch b){
         // A branch may finish downloading while another page is open.
@@ -718,7 +718,7 @@ class Window:Form {
                 s.Stale?L("Давно не было связи с администратором. Игра запустится, как только он будет в сети","No connection to the administrator for too long. The game starts again when they are online"):
                 s.Name==null&&!s.Host&&s.KeyWaits?(s.Rejected?L("Ключ не принят: он уже использован или отозван. Попроси новый","The key was not accepted: it is already used or revoked. Ask for a new one"):s.Waiting.TotalSeconds<25?L("Проверяем ключ у администратора…","Checking the key with the administrator…"):SearchHint()):
                 s.Current.Closed?L("Администратор закрыл эту ветку, обновлений больше не будет","The administrator closed this branch, there will be no more updates"):s.Host&&s.Offer==null?L("Опубликуй первую сборку на вкладке «Публикация»","Publish the first build on the \"Publishing\" tab"):Installed&&s.Offer==null?L("Автономный режим","Offline"):s.Offer==null?(s.Name==null?L("Введи ключ от администратора или отправь ему свой ID из профиля","Enter the key from the administrator or send them the ID from your profile"):L("Ожидаем первую сборку","Waiting for the first build")):
-                (NeedsUpdate||!Installed)?(L("Размер сборки  ·  ","Build size  ·  ")+(Station.Size(s.Offer)/1073741824d).ToString("0.00")+L(" ГиБ"," GiB")):
+                (NeedsUpdate||!Installed)?s.UpdateSize(s.Current):
                 (s.Linked||s.Host?L("Установлена последняя версия","The latest version is installed")+(s.Until==DateTime.MaxValue||s.Host?"":"   ·   "+L("доступ до ","access until ")+s.Until.ToLocalTime().AddSeconds(-1).ToString("dd.MM.yyyy")):L("Автономный режим","Offline"));
             if(s.Download&&!Barred){
                 prompt=s.Linked?s.Current.Hint:SearchHint();
@@ -955,6 +955,15 @@ class Window:Form {
         title(L("Установить","Install"),"Install action");shot("install");
         s.Master.Installed=new XElement("release",new XAttribute("revision",1),new XAttribute("version","2026.12.22-1910"));
         title(L("Обновить","Update"),"Update action");shot("update");
+        if(role=="player"){
+            var branch=s.Master;
+            branch.Delta=new DeltaState{Revision=Station.Revision(branch.Offer),Plan=new Patch{Bytes=5851881836}};
+            shot("delta");
+            branch.Download=branch.UsePatch=true;branch.Progress=41;branch.Rate=8257536;
+            branch.Tick=Stopwatch.GetTimestamp()-Stopwatch.Frequency;branch.Last=5851881836-3452618283-8257536;
+            branch.Hint=Station.ProgressText(branch,5851881836,3452618283);shot("downloading");
+            branch.Download=branch.UsePatch=false;branch.Delta=null;
+        }
         s.Master.Installed=new XElement("release",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"));
         title(L("Играть","Play"),"Play action");shot("play");
         Controls.OfType<ActionKey>().Single(b=>b.Text==L("Позже","Later")).PerformClick();if(offered)throw new Exception("Postponed update");

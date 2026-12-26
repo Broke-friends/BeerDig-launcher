@@ -47,7 +47,7 @@ if($Version){
 }
 function New-BigDigBinary($name,$kind,$entry,$main){
     $refs='mscorlib','System','System.Core','System.Xml','System.Xml.Linq','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.IO.Compression','System.IO.Compression.FileSystem' | ForEach-Object {"/r:$fx/$_.dll"}
-    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs $release Network.cs Theme.cs Team.cs Transfers.cs Update.cs Branches.cs Groups.cs Lang.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
+    & "$SdkRoot/dotnet.exe" $compiler /nologo /nowarn:CS0649 /win32icon:"$work/BigDig.ico" /nostdlib /optimize+ /utf8output /target:$kind /main:$main /out:$name $refs $release Network.cs Theme.cs Team.cs Transfers.cs Delta.cs Update.cs Branches.cs Groups.cs Lang.cs $entry /resource:Art/Logo.png,Logo.png /resource:Art/Valley.png,Valley.png
     if($LASTEXITCODE){throw 'Compilation failed'}
 }
 $folder='BigDigLauncher'
@@ -79,7 +79,7 @@ try {
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together, half of them at a time for a small computer.
-    $parts='live','branches','access','terms','window','desk','progress','upload','update','ghost','ghost-old','cancel','cancel-ui','download'
+    $parts='live','branches','access','terms','window','desk','progress','upload','update','ghost','ghost-old','cancel','cancel-ui','download','delta'
     function Start-Part($part){
         $job=Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
         $null=$job.Handle

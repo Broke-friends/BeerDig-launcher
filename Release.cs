@@ -202,9 +202,16 @@ sealed partial class Station : IDisposable {
     }
     void InstallFiles(Branch b,CancellationToken stop){
         // The received files must not change while they are being checked.
+        var plan=b.UsePatch?b.Delta?.Plan:null;
+        if(b.UsePatch&&plan==null)throw new IOException(L("Дождись сравнения файлов","Wait for the file comparison"));
         if(!Host)SetDownload(b,false);
         stop.ThrowIfCancellationRequested();
         RequireClosedGame(b);
+        if(plan!=null){
+            try{Assemble(b,plan,stop);}
+            catch(OperationCanceledException){throw;}
+            catch(IOException){ForgetPlan(b);throw;}
+        }
         XElement doc=Build(b,b.Cache),previous=Build(b,b.Game);
         if(doc==null)throw new IOException(L("Сборка ещё не получена","The build has not been received yet"));
         if(previous!=null&&(long)previous.Attribute("revision")>(long)doc.Attribute("revision"))throw new IOException(L("Получена устаревшая версия","An older version was received"));
@@ -224,6 +231,12 @@ sealed partial class Station : IDisposable {
             stop.ThrowIfCancellationRequested();
             Clean(next);
             if(Host)throw new IOException(L("Файл ","File ")+rel+L(" повреждён. Опубликуй сборку ещё раз."," is damaged. Publish the build again."));
+            if(plan!=null){
+                // Local data may have changed after the comparison. Discard
+                // the invalid plan instead of repeatedly applying the same bytes.
+                File.Delete(input);ForgetPlan(b);SweepPackets();
+                throw new IOException(L("Проверка не пройдена. Повтори обновление после сравнения файлов.","Verification failed. Retry after comparing files again."));
+            }
             // Remove only the bad file. The engine notices that and receives it again.
             File.Delete(input);SetDownload(b,true);Repair(b);
             throw new IOException(L("Файл ","File ")+rel+L(" повреждён, скачиваем его заново"," is damaged, downloading it again"));
@@ -232,6 +245,7 @@ sealed partial class Station : IDisposable {
         File.Copy(Path.Combine(b.Cache,Manifest),Path.Combine(next,Manifest));
         stop.ThrowIfCancellationRequested();
         Swap(b.Game);b.Installed=doc;b.Pass="";HandOut();
+        if(!Host){ForgetPlan(b);SweepPackets();}
         Inspect();Survey(null);
     }
     static bool IsInstalledGame(Process process,Branch b){
