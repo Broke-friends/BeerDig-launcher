@@ -196,9 +196,14 @@ sealed partial class Station : IDisposable {
         return doc;
     }
     public void Apply()=>Apply(Current);
-    public void Apply(Branch b){
+    public void Apply(Branch b,CancellationToken stop=default(CancellationToken)){
+        try{InstallFiles(b,stop);}
+        catch(OperationCanceledException){DiscardInstall(b);throw;}
+    }
+    void InstallFiles(Branch b,CancellationToken stop){
         // The received files must not change while they are being checked.
         if(!Host)SetDownload(b,false);
+        stop.ThrowIfCancellationRequested();
         RequireClosedGame(b);
         XElement doc=Build(b,b.Cache),previous=Build(b,b.Game);
         if(doc==null)throw new IOException(L("Сборка ещё не получена","The build has not been received yet"));
@@ -206,13 +211,17 @@ sealed partial class Station : IDisposable {
         string next=b.Game+".next";Clean(next);Directory.CreateDirectory(next);
         int i=0;var files=doc.Elements("file").ToArray();
         foreach(var f in files){
+            stop.ThrowIfCancellationRequested();
             var rel=(string)f.Attribute("name");
             var dest=Safe(next,rel);
             var input=Safe(b.Cache,rel);
             Report(L("Проверка   ","Checking   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(dest));
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
-            if(File.Exists(input))Link(input,dest);
-            if(File.Exists(dest)&&Digest(dest)==(string)f.Attribute("hash"))continue;
+            if(File.Exists(input)){
+                var actual=CreateHardLink(dest,input,IntPtr.Zero)?Digest(dest,stop):Digest(input,stop,dest);
+                if(actual==(string)f.Attribute("hash"))continue;
+            }
+            stop.ThrowIfCancellationRequested();
             Clean(next);
             if(Host)throw new IOException(L("Файл ","File ")+rel+L(" повреждён. Опубликуй сборку ещё раз."," is damaged. Publish the build again."));
             // Remove only the bad file. The engine notices that and receives it again.
@@ -221,6 +230,7 @@ sealed partial class Station : IDisposable {
         }
         RequireGame(next);
         File.Copy(Path.Combine(b.Cache,Manifest),Path.Combine(next,Manifest));
+        stop.ThrowIfCancellationRequested();
         Swap(b.Game);b.Installed=doc;b.Pass="";HandOut();
         Inspect();Survey(null);
     }
