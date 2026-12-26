@@ -80,6 +80,7 @@ sealed partial class Station {
                 Peers[id]=p.Value;
                 string grant=(string)p.Attribute("grant");
                 if(Host&&Guid.TryParseExact(grant,"N",out _)){
+                    cancelled[id]=(string)p.Attribute("cancelled")??"";
                     grants[id]=grant;receipts[id]=(string)p.Attribute("receipt")??"";
                 }
             }
@@ -103,7 +104,7 @@ sealed partial class Station {
             if(Host&&!File.Exists(Path.Combine(state,".stignore")))File.WriteAllText(Path.Combine(state,".stignore"),"!/"+StateFile+"\n*\n");
             Add(StateId(id),StateId(id),state,!Host,60,1,false,peer);
             string grant=Host?(IsEditor(id)?grants[id]:null):Grant;
-            if(Guid.TryParseExact(grant,"N",out _))Add("bd-push-"+grant,"bd-push-"+grant,Upload(grant),!Host,60,1,false,peer);
+            if(Guid.TryParseExact(grant,"N",out _))Add("bd-push-"+grant,"bd-push-"+grant,Upload(grant),!Host,60,1,!Host&&Withdrawing,peer);
         }
         return list;
     }

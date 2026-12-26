@@ -80,12 +80,59 @@ class Window:Form {
     void Say(string text){notice=text;Invalidate();}
     bool restarting;
     // The transfer that is shown: a failure is more important than a transfer that goes well.
-    Delivery Parcel=>s.Deliveries.FirstOrDefault(d=>d.Broken&&Key(d)!=hidden)??s.Deliveries.FirstOrDefault(d=>!d.Broken);
-    Delivery Unfinished=>s.Deliveries.FirstOrDefault(d=>d.Incoming?d.Step==Step.Moving:d.Step!=Step.Checking&&d.Step!=Step.Refused);
+    ActionKey cancel,nextUpload,publishButton;
+    string selectedUpload="";
+    Delivery localJob,shown;
+    System.Threading.CancellationTokenSource jobStop;
+    Delivery Parcel=>localJob??s.Deliveries.FirstOrDefault(d=>selectedUpload!=""&&d.Peer==selectedUpload&&Key(d)!=hidden)
+        ??s.Deliveries.FirstOrDefault(d=>d.Broken&&Key(d)!=hidden)??s.Deliveries.FirstOrDefault(d=>!d.Broken);
+    void NextUpload(){
+        var list=s.Deliveries;
+        if(working||list.Length<2)return;
+        hidden="";
+        selectedUpload=list[(Array.FindIndex(list,x=>x.Peer==shown?.Peer)+1)%list.Length].Peer;
+        RefreshHome();
+    }
+    void RefreshTransfer(){
+        if(publishButton!=null)publishButton.Enabled=!working&&(s.Host||s.Deliveries.Length==0);
+        if(cancel==null||cancel.IsDisposed)return;
+        var list=s.Deliveries;
+        if(list.Length<2)selectedUpload="";
+        var d=shown=Parcel;
+        again.Visible=hide.Visible=!working&&d?.Broken==true;
+        nextUpload.Visible=!working&&list.Length>1&&d!=null;
+        if(nextUpload.Visible)nextUpload.Text=(Array.FindIndex(list,x=>x.Peer==d.Peer)+1)+"/"+list.Length+" ›";
+        cancel.Visible=localJob!=null||d!=null&&d.Request!=""&&(d.Incoming||d.Managed&&(d.Phase==""||d.Step==Step.Refused));
+        cancel.Enabled=localJob!=null?!jobStop.IsCancellationRequested:!working;
+        cancel.Text=localJob!=null&&jobStop.IsCancellationRequested?L("Отменяем…","Cancelling…"):
+            s.Host?L("Отменить приём","Cancel transfer"):L("Отменить отправку","Cancel upload");
+        if(d!=null&&page==Page.Home){
+            cancel.Top=Top2+(d.Broken?98:nextUpload.Visible?12:34);
+            nextUpload.Top=Top2+(d.Broken?98:54);
+            nextUpload.Left=d.Broken?683:853;
+        }
+    }
+    async void CancelTransfer(){
+        if(localJob!=null){jobStop.Cancel();RefreshTransfer();return;}
+        var job=shown;
+        if(working||job==null)return;
+        await Work(()=>s.CancelUpload(job),s.Host?L("Приём сборки отменён","Incoming build cancelled"):
+            L("Передача остановлена. Ждём подтверждения отмены","Upload stopped. Waiting for cancellation confirmation"));
+    }
+    async Task<bool> TransferWork(Delivery job,Action<System.Threading.CancellationToken> run,string ok){
+        if(working)return false;
+        using(var stop=new System.Threading.CancellationTokenSource()){
+            jobStop=stop;localJob=job;
+            try{return await Work(()=>run(stop.Token),ok);}
+            finally{localJob=null;jobStop=null;RefreshHome();}
+        }
+    }
+    Delivery Unfinished=>s.Deliveries.FirstOrDefault(d=>d.Phase!="cancel"&&(d.Incoming?d.Step==Step.Moving:d.Step!=Step.Checking&&d.Step!=Step.Refused));
     static string Key(Delivery d)=>d.Peer+d.Build+d.Step;
     static string Gib(long bytes)=>(bytes/1073741824d).ToString("0.0");
     static string Amount(Delivery d)=>(d.Incoming?L("Получено ","Received "):L("Отправлено ","Sent "))+Gib(d.Done)+L(" из "," of ")+Gib(d.Total)+L(" ГиБ"," GiB")+"   ·   "+d.Percent+"%";
     static string Head(Delivery d){
+        if(d.Phase=="cancel")return L("Отправка остановлена","Upload stopped");
         string build=d.Build==""?L("новая сборка","a new build"):d.Build;
         if(d.Incoming)switch(d.Step){
             case Step.Checking:return L("Проверяем сборку от ","Checking the build from ")+d.Name;
@@ -106,6 +153,7 @@ class Window:Form {
         }
     }
     static string Hint(Delivery d){
+        if(d.Phase=="cancel")return L("Подтверждение придёт после подключения к администратору","Waiting for the administrator to confirm cancellation");
         switch(d.Step){
             case Step.Lost:return d.Incoming?L("Продолжится само, когда лаунчер там снова будет в сети","It continues when their launcher is online again"):L("Проверь интернет. Когда связь вернётся, отправка продолжится","Check the internet. Sending continues when the connection is back");
             case Step.Stuck:return L("Связь есть, но файлы стоят. Нажми «Повторить»","There is a connection, but no progress. Press \"Try again\"");
@@ -147,7 +195,7 @@ class Window:Form {
             cta.Text=MainTitle;
             cta.Enabled=!working&&!s.Download&&!Barred&&(Installed||s.Offer!=null);
         }
-        if(again!=null&&!again.IsDisposed)again.Visible=hide.Visible=!working&&Parcel?.Broken==true;
+        RefreshTransfer();
         Invalidate();
     }
     ActionKey ButtonAt(string title,int x,int y,int w,int h,Action click,bool primary=false,bool onPhoto=false){
@@ -174,7 +222,7 @@ class Window:Form {
         if(outside)next=Page.Join; // without a team there is nothing else to show
         page=next;drawn=Look();SuspendLayout();
         foreach(Control c in Controls.Cast<Control>().ToArray())c.Dispose();
-        cta=again=hide=null;
+        cta=again=hide=cancel=nextUpload=publishButton=null;
         profile=ButtonAt(UserName,27,15,233,52,()=>Navigate(page==Page.Profile?Page.Home:Page.Profile),false,true);
         profile.Profile=true;profile.Subtitle=UserRole;profile.AccessibleName=L("Профиль и ID","Profile and ID");profile.Visible=!outside;
         if(s.CanPublish){
@@ -238,15 +286,18 @@ class Window:Form {
                 notes=FieldAt(changelog,316,320,640,120,"",true);notes.MaxLength=4096;
                 target=FieldAt(line,68,397,180,43,Station.MainName);target.MaxLength=40;
                 ButtonAt("▾",256,399,40,39,PickBranch);
-                ButtonAt(L("Опубликовать","Publish"),68,460,238,53,Publish,true);
+                publishButton=ButtonAt(L("Опубликовать","Publish"),68,460,238,53,Publish,true);
                 ButtonAt(L("Папка игры","Game folder"),320,460,158,53,()=>Process.Start("explorer.exe","\""+(s.Host?s.Cache:s.Root)+"\""));
                 break;
         }
         // On the main page these buttons stand on the card of the transfer, on the others in the line below.
         if(s.CanPublish&&!Bare){
             bool home=page==Page.Home;int y=home?Top2+14:545;
-            again=ButtonAt(L("Повторить","Try again"),home?812:768,y,home?122:110,home?34:31,Retry,true,!home);
-            hide=ButtonAt(L("Скрыть","Hide"),home?812:886,home?y+42:y,home?122:90,home?34:31,()=>{if(Parcel?.Broken==true)hidden=Key(Parcel);RefreshHome();},false,!home);
+            cancel=ButtonAt("",home?753:792,y,184,home?34:31,CancelTransfer,false,!home);
+            nextUpload=ButtonAt("",home?853:508,y,65,home?34:31,NextUpload,false,!home);
+            nextUpload.AccessibleName=L("Следующая отправка","Next upload");
+            again=ButtonAt(L("Повторить","Try again"),home?812:580,y,home?122:110,home?34:31,Retry,true,!home);
+            hide=ButtonAt(L("Скрыть","Hide"),home?812:696,home?y+42:y,home?122:90,home?34:31,()=>{if(Parcel?.Broken==true)hidden=Key(Parcel);RefreshHome();},false,!home);
             again.Visible=hide.Visible=false;
         }
         ResumeLayout();RefreshHome();
@@ -524,12 +575,19 @@ class Window:Form {
         }
     }
     async void Publish(){
+        if(working||!s.Host&&s.Pending!=null)return;
         var src=source.Text.Trim().Trim('"');var ver=release.Text.Trim();var description=notes.Text;var name=Station.BranchName(target.Text);
         if(!File.Exists(Path.Combine(src,"BigDig.exe"))||string.IsNullOrWhiteSpace(ver)){Say(L("Укажи папку с BigDig.exe и номер версии","Choose the folder with BigDig.exe and enter a version"));return;}
         if(!Confirm(s.Find(name)?.Closed==false?L("Версия ","Version ")+ver+L(" станет последней в ветке "," will become the latest one in branch ")+name+L(" у всей команды."," for the whole team."):L("Появится новая ветка ","A new branch ")+name+L(" с версией "," with version ")+ver+L(". Игроки смогут скачать её отдельно и переключаться, "," will appear. Players can download it separately and switch, ")+Station.MainName+L(" не изменится."," stays the same."),L("Опубликовать сборку?","Publish the build?"),L("Опубликовать","Publish")))return;
-        await Work(()=>{s.Publish(src,ver,description,name);File.WriteAllText(Path.Combine(s.Root,"source.txt"),src);},
-            s.Host?L("Опубликована версия ","Published version ")+ver+"   ·   "+name:"");
-        if(!s.Host)pending=s.Pending;
+        void send(System.Threading.CancellationToken stop){
+            s.Publish(src,ver,description,name,stop);
+            File.WriteAllText(Path.Combine(s.Root,"source.txt"),src);
+        }
+        if(s.Host)await Work(()=>send(System.Threading.CancellationToken.None),L("Опубликована версия ","Published version ")+ver+"   ·   "+name);
+        else{
+            await TransferWork(new Delivery{Step=Step.Preparing,Build=name+" "+ver},send,"");
+            pending=s.Pending;
+        }
     }
     void MainAction(){
         if(Barred)return;
@@ -552,11 +610,13 @@ class Window:Form {
         if(working)return false;
         working=true;Say(L("Подготовка…","Preparing…"));
         foreach(Control c in Controls)if((c is ActionKey b&&!b.Chrome)||c is Field)c.Enabled=false;
+        RefreshTransfer();
         try{
             while(polling)await Task.Delay(50);
             await Task.Run(operation);
             Say(ok);return true;
-        }catch(Exception e){Say(e.Message);return false;}
+        }catch(OperationCanceledException){Say(L("Передача сборки отменена","Build transfer cancelled"));return false;}
+        catch(Exception e){Say(e.Message);return false;}
         finally{
             working=false;
             foreach(Control c in Controls)if(c is ActionKey||c is Field)c.Enabled=true;
@@ -581,10 +641,15 @@ class Window:Form {
         }finally{polling=false;}
         if(working||closing)return;
         if(command=="apply")await Install(s.Ready);
-        else if(s.Host&&command!=null){if(await Work(()=>s.AcceptUpload(command),L("Сборка принята и опубликована","The build was received and published")))Art.Call(this);}
+        else if(s.Host&&command!=null){
+            var job=s.Deliveries.FirstOrDefault(d=>d.Peer==command);
+            if(job!=null&&await TransferWork(job,token=>s.AcceptUpload(command,token),L("Сборка принята и опубликована","The build was received and published")))Art.Call(this);
+        }
         else if(command=="access"&&tabs!=s.CanPublish||(page==Page.Home||page==Page.Team||page==Page.Branches||page==Page.Keys)&&drawn!=Look())Go(page);
         if(s.KeyRefused&&!told){told=true;Say(L("Ключ не принят: он уже использован, отозван или не подходит","The key was not accepted: it is already used, revoked or not suitable"));}
         if(!string.IsNullOrEmpty(pending)&&pending==s.Receipt){pending=null;Say(L("Сборка опубликована","The build is published"));Art.Call(this);}
+        if(!string.IsNullOrEmpty(pending)&&pending==s.Cancelled){pending=null;Say(L("Отправка сборки отменена","Build upload cancelled"));}
+        if(!s.Host&&!s.CanPublish)pending=null;
         Alarm();RefreshHome();
     }
     // Everything that decides which buttons a page has.
@@ -623,7 +688,8 @@ class Window:Form {
             }
             TextAt(notice.Length>0?notice:prompt,48,432,Barred?700:620,23,14,false,notice.Length>0?Art.Dim:s.Over||s.Rejected?Art.Red:s.Stale?Art.Amber:Art.Dim);
             if(Parcel is Delivery d){
-                Card(312,Top2,640,104);int room=d.Broken?480:600;
+                bool extra=d.Broken&&(cancel.Visible||nextUpload.Visible);
+                Card(312,Top2,640,extra?142:104);int room=d.Broken?470:cancel.Visible||nextUpload.Visible?410:600;
                 TextAt(Head(d),332,Top2+10,room,27,16,true,d.Broken?Art.Red:Art.Amber);
                 TextAt(Detail(d),332,Top2+38,room,23,14);Note(Hint(d),332,Top2+60,room);
                 using(var b=new SolidBrush(Art.Edge))g.FillRectangle(b,332,Top2+90,room-12,4);
@@ -761,8 +827,8 @@ class Window:Form {
             Note(L("Новое название в поле «Ветка» создаст ещё одну ветку","A new name in the \"Branch\" field creates another branch"),540,487,420);
         }
         var parcel=Bare?null:Parcel;
-        if(working||parcel==null||!parcel.Broken&&notice!=""){TextAt(notice,48,548,918,34,14,false,Art.Amber);return;}
-        TextAt(Head(parcel)+(parcel.Step==Step.Refused?"":"   ·   "+Detail(parcel)),48,546,parcel.Broken?704:918,27,14,false,parcel.Broken?Art.Red:Art.Amber);
+        if(working||parcel==null){TextAt(notice,48,548,localJob!=null?727:918,34,14,false,Art.Amber);return;}
+        TextAt(Head(parcel)+(parcel.Step==Step.Refused?"":"   ·   "+Detail(parcel)),48,546,nextUpload.Visible?450:parcel.Broken?522:cancel.Visible?733:918,27,14,false,parcel.Broken?Art.Red:Art.Amber);
     }
     internal static Func<string,bool> Answer; // replaces the dialogs in the window test
     static bool Confirm(string message,string title,string action=null){
@@ -862,7 +928,7 @@ class Window:Form {
         Go(Page.Member);if((page==Page.Member)!=(role=="owner"))throw new Exception("Member page of "+role);
         if(role!="player")foreach(var step in Enum.GetValues(typeof(Step)).Cast<Step>()){
             // Every state of a transfer in both languages, with the news about the launcher above it and without.
-            var d=s.Deliveries[0];d.Step=step;d.Reason=step!=Step.Refused?"":role=="owner"?L("Файл BigDig.exe повреждён","File BigDig.exe is damaged"):"damaged";
+            var d=s.Deliveries[0];d.Request="preview";d.Managed=true;d.Step=step;d.Reason=step!=Step.Refused?"":role=="owner"?L("Файл BigDig.exe повреждён","File BigDig.exe is damaged"):"damaged";
             postponed=step>=Step.Lost?"":s.Update;Go(Page.Home);shot("send-"+step.ToString().ToLowerInvariant());
             if(again.Visible!=d.Broken||hide.Visible!=d.Broken)throw new Exception("Buttons of "+step);
             if(d.Broken){hide.PerformClick();if(Parcel!=null||again.Visible)throw new Exception("Hidden "+step);}

@@ -43,6 +43,10 @@ To play together, use the same branch and version.
 
 On the "Publishing" tab choose the finished game folder with BigDig.exe, enter a version and a description, and press "Publish". Don't close the launcher until it says "The build is published". The administrator's computer signs the build, so it must be on too.
 
+Click "Cancel upload" next to the progress indicator during preparation or transfer. The administrator can click "Cancel transfer" even during file verification. Use the counter to switch between concurrent uploads. Check the name, branch and version before cancelling. If disconnected, the launcher saves your cancellation. Open both launchers and wait for confirmation before submitting another build. The published version and installed games stay intact.
+
+Update both launchers for two-way cancellation. Once all files arrive, the publisher's launcher automatically confirms delivery. After that only the administrator can cancel, until publication starts.
+
 While the build is on its way, the launcher shows how much has been sent. If something goes wrong, both you and the administrator see a red "Failed" message with the reason:
 
 - no connection: check the internet, sending continues from the same place by itself;
