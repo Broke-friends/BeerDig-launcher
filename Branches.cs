@@ -134,8 +134,28 @@ sealed partial class Station {
             if(!b.Main)Write(Path.Combine(b.Home,"name.txt"),b.Name);
             Write(b.Mark,"1");
         }else File.Delete(b.Mark);
+        if(Ready==b)Ready=null;
         b.Download=enable;b.Progress=0;b.Hint=L("Получаем список файлов…","Getting the list of files…");
         Inspect();Sync();
+    }
+    // Unshare only the selected download. On update, keep the paused cache so
+    // Syncthing can reuse existing blocks when the player next chooses Update.
+    public void CancelDownload(Branch b){
+        if(Host||!Branches.Contains(b)||!b.Download)return;
+        SetDownload(b,false);
+        if(Running&&Linked&&!Branches.Any(x=>x.Download)&&Pending==null)Redial(Publisher);
+        DiscardInstall(b);
+    }
+    void DiscardInstall(Branch b){
+        CleanSoon(b.Game+".next");
+        if(!Host&&b.Installed==null)ClearCache(b);
+    }
+    void ClearCache(Branch b){
+        b.Leaving=true;
+        try{
+            Sync();
+            CleanSoon(b.Cache+".next");CleanSoon(b.Cache+".old");CleanSoon(b.Cache);
+        }finally{b.Leaving=false;}
     }
     void CleanSoon(string dir){
         // The engine may still be closing the last file.
@@ -146,18 +166,25 @@ sealed partial class Station {
     void RequireClosedGame(Branch b){
         if(System.Diagnostics.Process.GetProcessesByName("BigDig").Any(p=>IsInstalledGame(p,b)))throw new IOException(L("Сначала закрой BigDig","Close BigDig first")+(b.Main?"":L(", запущенный из ветки ",", it is running from branch ")+b.Name));
     }
-    // Frees the disk of a player. The branch can be downloaded again while it is shared.
+    // The administrator's Transfer folder is also the source for every player.
+    // Local uninstall must never remove it or close the shared branch.
     public void Remove(Branch b){
-        if(Host)throw new InvalidOperationException();
+        if(!Branches.Contains(b))throw new InvalidOperationException(L("Ветка больше недоступна","The branch is no longer available"));
         RequireClosedGame(b);
-        b.Leaving=true;
-        try{
-            b.Download=false;File.Delete(b.Mark);Sync();
-            CleanSoon(b.Cache+".next");CleanSoon(b.Cache);
-        }finally{b.Leaving=false;}
-        CleanSoon(b.Game+".next");CleanSoon(b.Game);b.Installed=null;
+        if(!Host){
+            if(b.Download)SetDownload(b,false);
+            ClearCache(b);
+        }
+        CleanSoon(b.Game+".next");CleanSoon(b.Game+".old");CleanSoon(b.Game);
+        b.Installed=null;b.Pass="";b.Progress=0;b.Hint="";
+        if(Ready==b)Ready=null;
+        if(Host){Survey(null);return;}
         if(!b.Main)CleanSoon(b.Home);
-        if(b.Closed){Branches=Branches.Where(x=>x!=b).ToArray();if(Current==b)Select(Master);}
+        if(b.Closed){
+            if(!b.Main)Branches=Branches.Where(x=>x!=b).ToArray();
+            else b.Closed=false;
+        }
+        if(!Visible.Contains(Current))Select(Visible.FirstOrDefault(x=>x.Offer!=null)??Master);
         Inspect();
     }
     // The branch disappears for everybody. The players keep the game that they have already installed.

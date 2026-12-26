@@ -79,7 +79,7 @@ try {
 if($NetworkTest){
     New-BigDigBinary "$work/Test.exe" exe Window.cs,Test.cs BigDig.Check
     # The parts use different ports and folders, so they run together, half of them at a time for a small computer.
-    $parts='live','branches','access','terms','window','desk','progress','upload','update','ghost','ghost-old','cancel','cancel-ui'
+    $parts='live','branches','access','terms','window','desk','progress','upload','update','ghost','ghost-old','cancel','cancel-ui','download'
     function Start-Part($part){
         $job=Start-Process -FilePath "$work/Test.exe" -ArgumentList "`"$engine/syncthing.exe`"",$part -WorkingDirectory $work -WindowStyle Hidden -PassThru -RedirectStandardOutput "$work/$part.txt"
         $null=$job.Handle

@@ -24,7 +24,10 @@ class Window:Form {
     string drawn="",space="";
     Page page;
     Point? drag; // where the header was taken, empty while the window is not being moved
-    ActionKey profile,cta,again,hide;
+    ActionKey profile,cta,again,hide,stopDownload,removeGame;
+    Branch installing;
+    System.Threading.CancellationTokenSource installStop;
+    bool confirmingRemoval;
     string hidden="",alarm=""; // failures that the user has closed and has been told about
     string folder="",version="",changelog="",line=Station.MainName;
     TextBox inputId,inputName,source,release,notes,target,inputUntil,inputDays,inputKey,guests;
@@ -188,14 +191,23 @@ class Window:Form {
     bool Has(Branch b)=>b.Installed!=null&&(preview||b.Playable);
     bool NeedsUpdate=>s.Current.Outdated;
     bool Installed=>Has(s.Current);
-    string MainTitle=>s.Download?L("Загрузка…","Downloading…"):!Installed?L("Установить","Install"):NeedsUpdate?L("Обновить","Update"):L("Играть","Play");
+    string MainTitle=>installing==s.Current?L("Установка…","Installing…"):s.Download?L("Загрузка…","Downloading…"):!Installed?L("Установить","Install"):NeedsUpdate?L("Обновить","Update"):L("Играть","Play");
+    void RefreshDownload(){
+        if(stopDownload==null)return;
+        bool applying=installing==s.Current;
+        stopDownload.Visible=applying||s.Download;
+        stopDownload.Enabled=applying?!installStop.IsCancellationRequested:!working;
+        stopDownload.Text=applying?(installStop.IsCancellationRequested?L("Отменяем…","Cancelling…"):L("Отменить установку","Cancel install")):L("Отменить загрузку","Cancel download");
+        removeGame.Visible=!applying&&!s.Download&&(s.Current.Installed!=null||!s.Host&&s.Current.Cached);
+        removeGame.Enabled=!working;
+    }
     void RefreshHome(){
         if(profile!=null&&!profile.IsDisposed){profile.Text=UserName;profile.Subtitle=UserRole;profile.Invalidate();}
         if(cta!=null&&!cta.IsDisposed){
             cta.Text=MainTitle;
             cta.Enabled=!working&&!s.Download&&!Barred&&(Installed||s.Offer!=null);
         }
-        RefreshTransfer();
+        RefreshDownload();RefreshTransfer();
         Invalidate();
     }
     ActionKey ButtonAt(string title,int x,int y,int w,int h,Action click,bool primary=false,bool onPhoto=false){
@@ -222,7 +234,7 @@ class Window:Form {
         if(outside)next=Page.Join; // without a team there is nothing else to show
         page=next;drawn=Look();SuspendLayout();
         foreach(Control c in Controls.Cast<Control>().ToArray())c.Dispose();
-        cta=again=hide=cancel=nextUpload=publishButton=null;
+        cta=again=hide=cancel=nextUpload=publishButton=stopDownload=removeGame=null;
         profile=ButtonAt(UserName,27,15,233,52,()=>Navigate(page==Page.Profile?Page.Home:Page.Profile),false,true);
         profile.Profile=true;profile.Subtitle=UserRole;profile.AccessibleName=L("Профиль и ID","Profile and ID");profile.Visible=!outside;
         if(s.CanPublish){
@@ -239,6 +251,8 @@ class Window:Form {
                 cta=ButtonAt(MainTitle,48,H-109,276,65,MainAction,true,true);cta.Hero=true;
                 if(!s.Host&&s.Name==null)ButtonAt(L("Ввести ключ","Enter a key"),340,H-101,190,49,()=>Navigate(Page.Join),false,true);
                 else if(s.Visible.Length>1)ButtonAt(L("Ветка:  ","Branch:  ")+s.Current.Name+"   ▾",340,H-101,268,49,()=>Navigate(Page.Branches),false,true);
+                stopDownload=ButtonAt("",s.Visible.Length>1||!s.Host&&s.Name==null?624:340,H-101,198,49,()=>CancelDownload(s.Current),false,true);
+                removeGame=ButtonAt(L("Удалить сборку","Remove build"),810,H-101,166,49,()=>RemoveGame(s.Current),false,true);
                 Offer(88);
                 break;
             case Page.Profile:
@@ -246,7 +260,7 @@ class Window:Form {
                 ButtonAt(L("Сохранить","Save"),634,240,157,40,Rename);
                 ButtonAt(L("Копировать ID","Copy ID"),231,376,250,47,()=>{Copy(s.Id);Say(L("ID скопирован","ID copied"));},true);
                 ButtonAt(L("Назад","Back"),492,376,132,47,()=>Navigate(Page.Home));
-                if(Installed&&!Barred)ButtonAt(L("Восстановить","Repair"),634,376,157,47,()=>Download(true));
+                if(Installed&&!Barred&&!s.Download)ButtonAt(L("Восстановить","Repair"),634,376,157,47,()=>Download(true));
                 if(s.Host)ButtonAt(L("Архив игрока","Player archive"),231,433,250,44,Pack);
                 else ButtonAt(L("Ввести ключ","Enter a key"),231,433,250,44,()=>Navigate(Page.Join));
                 if(!s.Host&&!string.IsNullOrWhiteSpace(Station.Notes(s.Offer)))
@@ -496,17 +510,34 @@ class Window:Form {
         for(int i=0;i<Math.Min(Rows,list.Length-offset);i++){
             var b=list[offset+i];int y=227+52*i;
             if(b!=s.Current)ButtonAt(L("Выбрать","Choose"),706,y,110,36,()=>SelectBranch(b),true);
-            if(s.Host?!b.Main:b.Stored)ButtonAt(s.Host?L("Закрыть","Close"):L("Удалить","Remove"),826,y,134,36,()=>DropBranch(b));
+            if(b.Download)ButtonAt(L("Отменить","Cancel"),826,y,134,36,()=>CancelDownload(b));
+            else if(s.Host?!b.Main:b.Stored)ButtonAt(s.Host?L("Закрыть","Close"):L("Удалить","Remove"),826,y,134,36,()=>{if(s.Host)DropBranch(b);else RemoveGame(b);});
         }
         Pager(list.Length);
     }
     // Only the choice changes. The files of the other branches stay in their own folders.
     async void SelectBranch(Branch b){if(await Work(()=>s.Select(b),""))Navigate(Page.Home);}
     async void DropBranch(Branch b){
-        if(s.Host){
-            if(!Confirm(L("Ветка ","Branch ")+b.Name+L(" пропадёт из раздачи, а её файлы удалятся с этого компьютера. У игроков останется только то, что уже установлено."," will no longer be shared, and its files will be deleted from this computer. Players keep only what they have installed."),L("Закрыть ветку?","Close the branch?"),L("Закрыть ветку","Close branch")))return;
-        }else if(!Confirm(b.Closed?L("Администратор закрыл ветку ","The administrator closed branch ")+b.Name+L(". Скачать её снова не получится.",". You will not be able to download it again."):L("Файлы ветки ","The files of branch ")+b.Name+L(" удалятся с этого компьютера. Позже её можно скачать снова."," will be deleted from this computer. You can download it again later."),L("Удалить с компьютера?","Remove from this computer?"),L("Удалить","Remove")))return;
-        if(await Work(()=>{if(s.Host)s.CloseBranch(b);else s.Remove(b);},s.Host?L("Ветка ","Branch ")+b.Name+L(" закрыта"," is closed"):L("Ветка ","Branch ")+b.Name+L(" удалена с компьютера"," was removed from this computer")))Go(Page.Branches);
+        if(!s.Host)return;
+        if(!Confirm(L("Ветка ","Branch ")+b.Name+L(" пропадёт из раздачи, а её файлы удалятся с этого компьютера. У игроков останется только то, что уже установлено."," will no longer be shared, and its files will be deleted from this computer. Players keep only what they have installed."),L("Закрыть ветку?","Close the branch?"),L("Закрыть ветку","Close branch")))return;
+        if(await Work(()=>s.CloseBranch(b),L("Ветка ","Branch ")+b.Name+L(" закрыта"," is closed")))Go(Page.Branches);
+    }
+    async void RemoveGame(Branch b){
+        if(working||confirmingRemoval)return;
+        string message=L("Удалить файлы игры для ветки «","Remove game files for branch “")+b.Name+L("» с этого компьютера?","” from this computer?")+" "+
+            (s.Host?L("Раздача для игроков продолжится.","Players will still be able to download the build."):
+            b.Closed?L("Ветка закрыта. Скачать её заново не получится.","This branch is closed. You will not be able to download it again."):
+            L("Другие ветки и профиль останутся на месте.","Other branches and your profile will be kept."));
+        confirmingRemoval=true;
+        try{
+            if(!Confirm(message,L("Удалить с компьютера?","Remove from this computer?"),L("Удалить","Remove")))return;
+        }finally{confirmingRemoval=false;}
+        if(await Work(()=>s.Remove(b),L("Сборка удалена с компьютера","Build removed from this computer")))Go(page);
+    }
+    async void CancelDownload(Branch b){
+        if(installing==b){installStop.Cancel();RefreshDownload();return;}
+        if(working||!b.Download)return;
+        if(await Work(()=>s.CancelDownload(b),L("Загрузка отменена","Download cancelled")))Go(page);
     }
     void PickBranch(){
         var menu=Popup();
@@ -604,18 +635,26 @@ class Window:Form {
     }
     async Task Install(Branch b){
         // A branch may finish downloading while another page is open.
-        if(await Work(()=>s.Apply(b),"")&&(page==Page.Home||page==Page.Branches))Go(page);
+        if(working)return;
+        using(var stop=new System.Threading.CancellationTokenSource()){
+            installing=b;installStop=stop;
+            try{await Work(()=>s.Apply(b,stop.Token),"");}
+            finally{
+                installing=null;installStop=null;
+                if(page==Page.Home||page==Page.Branches)Go(page);
+            }
+        }
     }
     async Task<bool> Work(Action operation,string ok){
         if(working)return false;
         working=true;Say(L("Подготовка…","Preparing…"));
         foreach(Control c in Controls)if((c is ActionKey b&&!b.Chrome)||c is Field)c.Enabled=false;
-        RefreshTransfer();
+        RefreshDownload();RefreshTransfer();
         try{
             while(polling)await Task.Delay(50);
             await Task.Run(operation);
             Say(ok);return true;
-        }catch(OperationCanceledException){Say(L("Передача сборки отменена","Build transfer cancelled"));return false;}
+        }catch(OperationCanceledException){Say(installing!=null?L("Установка отменена","Installation cancelled"):L("Передача сборки отменена","Build transfer cancelled"));return false;}
         catch(Exception e){Say(e.Message);return false;}
         finally{
             working=false;
@@ -624,7 +663,7 @@ class Window:Form {
         }
     }
     async Task Poll(){
-        if(working||polling||closing)return;
+        if(working||polling||closing||confirmingRemoval)return;
         if(!s.Running){
             if(s.Needed)await Work(()=>s.Start(),"");
             return;
@@ -639,7 +678,7 @@ class Window:Form {
             // The engine may be busy for a moment while it checks a large build.
             if(++failures>2&&!working)Say(ex.Message);
         }finally{polling=false;}
-        if(working||closing)return;
+        if(working||closing||confirmingRemoval)return;
         if(command=="apply")await Install(s.Ready);
         else if(s.Host&&command!=null){
             var job=s.Deliveries.FirstOrDefault(d=>d.Peer==command);
@@ -653,7 +692,7 @@ class Window:Form {
         Alarm();RefreshHome();
     }
     // Everything that decides which buttons a page has.
-    string Look()=>string.Join(",",People.Skip(offset).Take(Rows).Select(p=>p.Id+p.Name))+People.Length+"|"+string.Join(",",Places)+"|"+Tickets.Count(t=>t.Free)+"/"+Tickets.Length+"|"+(s.Name==null)+Barred+"|"+s.Current.Key+"|"+string.Join("|",s.Branches.Select(b=>b.Key+","+Station.Revision(b.Offer)+","+b.Stored+","+b.Closed));
+    string Look()=>string.Join(",",People.Skip(offset).Take(Rows).Select(p=>p.Id+p.Name))+People.Length+"|"+string.Join(",",Places)+"|"+Tickets.Count(t=>t.Free)+"/"+Tickets.Length+"|"+(s.Name==null)+Barred+"|"+s.Current.Key+"|"+string.Join("|",s.Branches.Select(b=>b.Key+","+Station.Revision(b.Offer)+","+b.Stored+","+b.Closed+","+b.Download));
     string SearchHint(){
         double wait=s.Waiting.TotalSeconds;
         return wait<25?L("Подключаемся к администратору…","Connecting to the administrator…"):wait<100?L("Ищем администратора. Обычно хватает минуты, ничего нажимать не нужно","Looking for the administrator. It usually takes a minute, just wait"):

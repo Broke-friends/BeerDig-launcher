@@ -11,7 +11,7 @@ using System.IO.Compression;
 using System.Collections.Generic;
 using System.Xml.Linq;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|relay|relay-old|github|crowd
+// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|cancel|cancel-ui|download|relay|relay-old|github|crowd
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -39,6 +39,7 @@ class Check {
             else if(mode=="branches")Lines(engine);
             else if(mode=="cancel"){Cancellation(engine);ParallelUploads(engine);}
             else if(mode=="cancel-ui")CancelWindow(engine);
+            else if(mode=="download")DownloadWindow(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="desk")Desk(engine);
             else if(mode=="progress")Slow(engine);
@@ -238,6 +239,68 @@ class Check {
                 }
                 foreach(var w in new[]{guest,boss}){w.Close();WaitFor(()=>{Application.DoEvents();return !w.Visible;},"closed window");}
             }
+        }
+    }
+    static void DownloadWindow(string engine){
+        Application.EnableVisualStyles();
+        WindowsFormsSynchronizationContext.AutoInstall=false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using(var owner=new Station("a",true,engine){Local=true,Port=34441,Limit=2200})
+        using(var player=new Station("b",false,engine){Local=true,Port=34442,Latest="http://127.0.0.1:1/"}){
+            var bytes=new byte[24*1024*1024];new Random(36).NextBytes(bytes);Game("src",bytes);
+            Meet(owner,player,"Guest");owner.Member(player.Id,"Guest",false);
+            owner.Publish("src","1","");owner.Start();
+            using(var guest=new Window(player,false)){
+                guest.StartPosition=FormStartPosition.Manual;guest.Location=new System.Drawing.Point(-16000,-16000);
+                guest.ShowInTaskbar=false;guest.Show();
+                ActionKey Find(string name)=>guest.Controls.OfType<ActionKey>().FirstOrDefault(k=>k.Visible&&k.Enabled&&k.Text==name);
+                void Until(Func<bool> done,string name)=>WaitFor(()=>{Application.DoEvents();owner.Poll();return done();},name);
+                void Click(string name){
+                    Until(()=>Find(name)!=null,"button "+name);
+                    Find(name).PerformClick();Application.DoEvents();
+                }
+                void Cancel(string action){
+                    Until(()=>Find(action)!=null,action);
+                    long before=player.Received();
+                    Click(action);
+                    Until(()=>player.Download&&player.Received()>before+1048576&&Find("Отменить загрузку")!=null,"part of the build received");
+                    guest.Snapshot(action+".png");
+                    Click("Отменить загрузку");
+                    Until(()=>Find(action)!=null&&!player.Download&&!File.Exists(player.Master.Mark),"cancelled "+action);
+                    long stopped=player.Received();
+                    Thread.Sleep(1500);
+                    CheckThat(player.Received()-stopped<1024*1024,"transfer stopped");
+                    Until(()=>Row(owner,"Guest").Online&&!Row(owner,"Guest").Loading,"player no longer downloading");
+                }
+                Cancel("Установить");
+                CheckThat(!Directory.Exists(player.Game)&&!Directory.Exists(player.Cache),"first install discarded");
+                Click("Установить");Until(()=>Find("Играть")!=null,"installed after cancellation");
+                guest.Snapshot("installed.png");
+                var id=player.Id;
+                var newer=new byte[bytes.Length];new Random(1).NextBytes(newer);Game("src",newer);
+                owner.Publish("src","2","");
+                Cancel("Обновить");
+                CheckThat(Station.Version(player.Read(player.Game))=="1"&&bytes.SequenceEqual(File.ReadAllBytes(Path.Combine(player.Game,"UnityPlayer.dll"))),"previous installation preserved");
+                Click("Обновить");Until(()=>Find("Играть")!=null&&Station.Version(player.Master.Installed)=="2","updated after cancellation");
+                int dialogs=0;
+                Window.Answer=title=>{CheckThat(title=="Удалить с компьютера?","confirm removal");return ++dialogs==2;};
+                Click("Удалить сборку");
+                CheckThat(dialogs==1&&player.Master.Playable,"declined removal");
+                Click("Удалить сборку");
+                Until(()=>Find("Установить")!=null&&!player.Master.Stored,"removed only build without branch menu");
+                CheckThat(!Directory.Exists(player.Game)&&!Directory.Exists(player.Cache)&&player.Id==id&&player.Offer!=null,"files removed and profile intact");
+                Until(()=>Row(owner,"Guest").Revision==0,"team sees removal");
+                guest.Close();Until(()=>!guest.Visible,"closed window");
+            }
+            owner.Apply();
+            using(var stop=new CancellationTokenSource()){
+                owner.Report=_=>stop.Cancel();
+                try{owner.Apply(owner.Master,stop.Token);throw new Exception("verification not cancelled");}
+                catch(OperationCanceledException){}
+                CheckThat(owner.Master.Playable&&!Directory.Exists(owner.Game+".next"),"cancelled verification preserves installed game");
+            }
+            owner.Remove(owner.Master);
+            CheckThat(!owner.Master.Playable&&owner.Master.Cached&&Station.Version(owner.Offer)=="2","owner uninstalled locally without unpublishing");
         }
     }
     static void Lines(string engine){

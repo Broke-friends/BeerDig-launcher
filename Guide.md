@@ -14,6 +14,10 @@ The language is taken from Windows. The RU/EN button at the top changes it.
 2. Start BigDigLauncher.exe, paste the key from the invitation, enter your name and press "Join". You can paste the whole letter, the launcher finds the key in it.
 3. The "Install" button appears. Later the same button says "Play" or "Update". Close the game before updating.
 
+On the Game tab, choose "Cancel download" to stop downloading. Cancelling a first installation removes temporary files. Cancelling an update keeps your installed game and cached files until you choose "Update" again. During file verification, use "Cancel install".
+
+To free up space, close the game, choose "Remove build" and confirm. Cancel any active download for that branch first. This removes the selected branch's local game files and keeps your profile and other branches. The administrator's published copy stays available to players.
+
 A key is for one person and works once. If you have changed your computer, ask the administrator for a new one.
 
 If you got an archive with a team.txt file instead of a key: unpack it, open the profile at the top left, press "Copy ID" and send the ID to the administrator.
