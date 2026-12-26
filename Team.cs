@@ -22,7 +22,8 @@ sealed class Player {
 enum Step { Preparing, Moving, Checking, Lost, Stuck, Disk, Refused }
 sealed class Delivery {
     public string Peer="",Name="",Build="",Reason="";
-    public bool Incoming;
+    public bool Incoming,Managed;
+    public string Channel="",Request="",Phase="";
     public long Total,Done;
     public Step Step;
     public bool Broken=>Step>=Step.Lost;
@@ -83,7 +84,7 @@ sealed partial class Station {
             }
             if(editor&&seat.Group!="")throw new IOException(L("Паблишером может быть только участник команды","Only a member of the team can be a publisher"));
             Peers=With(Peers,id,nickname);seats=With(seats,id,seat);
-            if(!editor){grants.Remove(id);receipts.Remove(id);refusals.Remove(id);traces.Remove(id);}
+            if(!editor){grants.Remove(id);receipts.Remove(id);cancelled.Remove(id);ClearTransfer(id);}
             else if(!IsEditor(id))grants[id]=Guid.NewGuid().ToString("N");
         }
         Changed();
@@ -100,7 +101,7 @@ sealed partial class Station {
         var x=new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),new XAttribute("port",listen),
             Peers.Select(p=>new XElement("peer",new XAttribute("id",p.Key),
                 new XAttribute("grant",grants.TryGetValue(p.Key,out var g)?g:""),
-                new XAttribute("receipt",receipts.TryGetValue(p.Key,out var r)?r:""),SeatData(p.Key),p.Value)),
+                new XAttribute("receipt",Value(receipts,p.Key)),new XAttribute("cancelled",Value(cancelled,p.Key)),SeatData(p.Key),p.Value)),
             Host?Branches.Where(b=>!b.Main).Select(b=>new XElement("branch",new XAttribute("key",b.Key),new XAttribute("name",b.Name))):null,AccessData());
         Write(PathIn("settings.xml"),x.ToString());
     }
@@ -130,7 +131,8 @@ sealed partial class Station {
             string id=p.Key;var seat=SeatOf(id);
             var badge=new XElement("profile",new XAttribute("id",id),new XAttribute("name",p.Value),
                 new XAttribute("grant",IsEditor(id)?grants[id]:""),
-                new XAttribute("receipt",receipts.TryGetValue(id,out var r)?r:""),new XAttribute("branches",1),new XAttribute("stamp",seat.Stamp),new XAttribute("key",seat.Proof));
+                new XAttribute("receipt",Value(receipts,id)),new XAttribute("handoff",1),
+                new XAttribute("cancelled",Value(cancelled,id)),new XAttribute("ready",Value(ready,id)),new XAttribute("branches",1),new XAttribute("stamp",seat.Stamp),new XAttribute("key",seat.Proof));
             if(seat.Refused)badge.Add(new XAttribute("taken",1));
             if(seat.Wrong)badge.Add(new XAttribute("wrong",1));
             if(refusals.TryGetValue(id,out var no))badge.Add(new XAttribute("refused",no[0]),new XAttribute("trouble",no[1]));
@@ -192,10 +194,18 @@ sealed partial class Station {
         var p=Read(Badge(Id));
         if(p==null)return false;
         if(p.Name!="profile"||(string)p.Attribute("id")!=Id)throw new IOException(L("Получен чужой профиль","Received a profile of another player"));
+        string oldGrant=Grant;
         Name=(string)p.Attribute("name");Grant=(string)p.Attribute("grant")??"";
         Receipt=(string)p.Attribute("receipt");refusal=(string)p.Attribute("refused")??"";trouble=(string)p.Attribute("trouble")??"";bool changed=TakeOffers(p);
         handled=(long?)p.Attribute("stamp")??-1;NameRefused=handled==stamp&&p.Attribute("taken")!=null;
         TakePass(p);
+        CanCancelUpload=(string)p.Attribute("handoff")=="1";
+        Cancelled=(string)p.Attribute("cancelled");
+        string confirm=(string)p.Attribute("ready");
+        if(oldGrant!=Grant||outgoing!=null&&(outgoing.Request==Receipt||confirm==outgoing.Request&&outgoing.Phase=="")){
+            if(oldGrant!=Grant)scan=null;
+            AnnounceUpload(confirm);
+        }
         if(ticket!=""&&(string)p.Attribute("key")==Proof(ticket,Id)){ticket="";KeyRefused=p.Attribute("wrong")!=null;Save();Inspect();}
         Roster=(p.Element("team")?.Elements("player")??Enumerable.Empty<XElement>()).Select(e=>new Player{
             Name=(string)e.Attribute("name"),Owner=(bool)e.Attribute("owner"),Editor=(bool)e.Attribute("editor"),Online=(bool)e.Attribute("online"),
@@ -208,7 +218,7 @@ sealed partial class Station {
         if(Host)return;
         XAttribute[] about(Branch b)=>new[]{new XAttribute("version",b.Playable?Version(b.Installed):""),new XAttribute("revision",b.Playable?Revision(b.Installed):0),new XAttribute("loading",b.Download)};
         string path=Path.Combine(PathIn("State"),StateFile);
-        string text=new XElement("state",new XAttribute("app",App),stamp==0?null:new[]{new XAttribute("name",wish),new XAttribute("stamp",stamp)},ticket==""?null:new XAttribute("proof",Proof(ticket,Id)),about(Master),new XAttribute("current",Current.Key),
+        string text=new XElement("state",new XAttribute("app",App),stamp==0?null:new[]{new XAttribute("name",wish),new XAttribute("stamp",stamp)},ticket==""?null:new XAttribute("proof",Proof(ticket,Id)),about(Master),new XAttribute("current",Current.Key),Signal(),
             Branches.Where(b=>!b.Main&&(b.Playable||b.Download)).Select(b=>new XElement("build",new XAttribute("key",b.Key),about(b)))).ToString();
         Directory.CreateDirectory(PathIn("State"));
         if(!File.Exists(path)||File.ReadAllText(path)!=text)Write(path,text);
@@ -303,19 +313,33 @@ sealed partial class Station {
     DateTime mend;
     // The owner's side. True means that the whole build is here and has to be checked.
     bool Receive(string id,bool online,List<Delivery> list){
+        var signal=SignalFrom(id,grants[id]);
+        if(signal?.Phase=="cancel"){
+            CancelUpload(signal);
+            Report(L("Паблишер отменил отправку — ","Upload cancelled by ")+Peers[id]);
+            return false;
+        }
         string folder="bd-push-"+grants[id];
         var stat=Get("db/status?folder="+folder);var draft=Draft(Path.Combine(Upload(grants[id]),UploadManifest));
         string request=(string)draft?.Attribute("submission")??"";
         bool fresh=request!=""&&!(receipts.TryGetValue(id,out var last)&&last==request);
         bool whole=(string)stat["state"]=="idle"&&Number(stat,"needTotalItems")==0&&Number(stat,"errors")==0&&(!fresh||Number(stat,"globalBytes")>=Weight(draft));
-        if(!fresh&&(Number(stat,"needTotalItems")==0||Number(stat,"globalBytes")==0)){traces.Remove(id);return false;}
-        var d=new Delivery{Peer=id,Name=Peers[id],Incoming=true,Build=fresh?Title(draft):"",Total=fresh?Weight(draft):Number(stat,"globalBytes"),Step=Step.Moving};
+        if(signal==null&&!fresh&&(Number(stat,"needTotalItems")==0||Number(stat,"globalBytes")==0)){traces.Remove(id);return false;}
+        var d=signal??new Delivery{Peer=id,Channel=grants[id],Request=fresh?request:"",Name=Peers[id],Incoming=true,
+            Build=fresh?Title(draft):"",Total=fresh?Weight(draft):Number(stat,"globalBytes")};
+        d.Step=Step.Moving;
         d.Done=Math.Max(0,Math.Min(d.Total,Number(stat,"globalBytes")-Number(stat,"needBytes")));
         Watch(id,Number(stat,"globalBytes")+"/"+Number(stat,"needBytes"),online,out double silent,out double away);if(fresh)Keep(request,d);
         list.Add(d);
         bool here=!whole||!fresh||Here(draft,Upload(grants[id]));
         if(!here&&online&&DateTime.UtcNow>mend){mend=DateTime.UtcNow.AddSeconds(10);Repair(folder);}
         if(whole&&fresh&&here){
+            if((string)draft.Attribute("handoff")=="1"){
+                // Only the publisher can confirm that a complete upload wasn't withdrawn in transit.
+                if(signal?.Request!=request)return false;
+                if(Value(ready,id)!=request){ready[id]=request;WriteProfiles();return false;}
+                if(signal.Phase!="commit")return false;
+            }
             if(!refusals.TryGetValue(id,out var no)||no[0]!=request){d.Step=Step.Checking;return true;}
             d.Step=Step.Refused;d.Reason=no[2];
         }else if(!online){if(away>Grace)d.Step=Step.Lost;}
@@ -338,12 +362,14 @@ sealed partial class Station {
     // The publisher's side.
     DateTime told=DateTime.MaxValue; // when to send the list of folders again after a new connection
     void Send(List<Delivery> list,Dictionary<string,object> connections){
+        if(Withdrawing){list.Add(outgoing);return;}
         var draft=Outgoing();string request=(string)draft?.Attribute("submission")??"";
         if(request==""||request==Receipt){traces.Clear();return;}
         string folder="bd-push-"+Grant;
         bool listed=Listed(folder,Upload(Grant));
         var far=Get("db/completion?folder="+folder+"&device="+Publisher);
-        var d=new Delivery{Peer=Publisher,Build=Title(draft),Total=Weight(draft),Step=Step.Moving};
+        var d=new Delivery{Peer=Publisher,Channel=Grant,Request=request,Managed=outgoing?.Managed==true,Phase=outgoing?.Phase??"",
+            Build=Title(draft),Total=Weight(draft),Step=Step.Moving};
         d.Done=Math.Max(0,Math.Min(d.Total,Number(far,"globalBytes")-Number(far,"needBytes")));
         bool whole=listed&&Number(far,"needItems")==0&&Number(far,"needDeletes")==0;
         // The owner may copy a large part from an older build, or the engine may not know yet how much has arrived.
@@ -361,6 +387,7 @@ sealed partial class Station {
     }
     // The launcher keeps trying without this button as well, only not at once.
     public void Retry(Delivery d){
+        if(d.Channel!=""&&(Host?Value(grants,d.Peer)!=d.Channel:d.Channel!=Grant||d.Request!=Pending||Withdrawing))return;
         if(traces.TryGetValue(d.Peer,out var t))t.Moved=t.Seen=DateTime.UtcNow;
         if(!Running){Start();return;}
         if(d.Step==Step.Refused){
@@ -384,8 +411,9 @@ sealed partial class Station {
         draft.SetAttributeValue("submission",Guid.NewGuid().ToString("N"));
         held.Add(dir);
         try{Sync();Write(Path.Combine(dir,UploadManifest),draft.ToString());}finally{held.Remove(dir);Sync();}
+        AnnounceUpload();
     }
-    public void AcceptUpload(string id){
+    public void AcceptUpload(string id,System.Threading.CancellationToken stop=default(System.Threading.CancellationToken)){
         if(!Host||!IsEditor(id))throw new InvalidOperationException(L("Нет права публикации","You have no right to publish"));
         var dir=Upload(grants[id]);var input=Path.Combine(dir,UploadManifest);
         if(new FileInfo(input).Length>16777216)throw new IOException(L("Слишком большой список файлов","The file list is too large"));
@@ -393,16 +421,24 @@ sealed partial class Station {
         string request=(string)draft.Attribute("submission");
         if(!Guid.TryParseExact(request,"N",out _)||(string)draft.Attribute("grant")!=grants[id])throw new IOException(L("Загрузка не соответствует роли","The upload does not match the role"));
         if(receipts.TryGetValue(id,out var prior)&&prior==request)return;
+        var active=Deliveries.FirstOrDefault(d=>d.Peer==id&&d.Request==request);
+        if((string)draft.Attribute("handoff")=="1"){
+            var signal=SignalFrom(id,grants[id]);
+            if(active==null||signal?.Phase!="commit"||signal.Request!=request||Value(ready,id)!=request)
+                throw new IOException(L("Ждём подтверждения от паблишера","Waiting for the publisher to confirm"));
+        }
         string bad=null,next=null;
         // The upload must not change while it is being checked.
-        held.Add(dir);Sync();
+        held.Add(dir);
         try{
+            Sync();stop.ThrowIfCancellationRequested();
             var files=draft.Elements("file").ToArray();
             var branch=FindOrCreate((string)draft.Attribute("branch"));
             next=branch.Cache+".next";Clean(next);
             Directory.CreateDirectory(Path.Combine(next,".stfolder"));
             int i=0;
             foreach(var f in files){
+                stop.ThrowIfCancellationRequested();
                 var name=(string)f.Attribute("name");
                 string dest=Safe(next,name),source=Safe(dir,name);
                 if(name.StartsWith(".")||name.Equals(Manifest,StringComparison.OrdinalIgnoreCase)||name.Equals(UploadManifest,StringComparison.OrdinalIgnoreCase))throw new IOException(L("Недопустимый файл","Invalid file"));
@@ -413,13 +449,18 @@ sealed partial class Station {
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
                 Report(L("Приём от ","Receiving from ")+Peers[id]+"   "+(++i)+" / "+files.Length);
                 Link(source,dest);
-                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest)!=(string)f.Attribute("hash")){bad=source;throw new IOException(L("Файл ","File ")+name+L(" повреждён"," is damaged"));}
+                if(check.Length!=(long)f.Attribute("bytes")||Digest(dest,stop)!=(string)f.Attribute("hash")){bad=source;throw new IOException(L("Файл ","File ")+name+L(" повреждён"," is damaged"));}
             }
             RequireGame(next);
             var doc=new XElement("release",new XAttribute("revision",NextRevision(branch)),new XAttribute("version",Version(draft)),
                 new XAttribute("source",id),new XAttribute("submission",request),new XElement("notes",Notes(draft)),files);
+            stop.ThrowIfCancellationRequested();
             Release(branch,doc);
-            receipts[id]=request;refusals.Remove(id);Save();WriteProfiles();
+            receipts[id]=request;ClearTransfer(id);Save();WriteProfiles();
+        }catch(OperationCanceledException) when(active!=null){
+            CancelUpload(active);
+            if(next!=null)Clean(next);
+            throw;
         }catch(Exception e){
             try{if(next!=null)Clean(next);}catch(IOException){}catch(UnauthorizedAccessException){}
             // A damaged file is received again once. After that the publisher has to know about it.
@@ -445,16 +486,17 @@ sealed partial class Station {
         if(Host){
             Survey(connections);Tend();
             var list=new List<Delivery>();string ready=null;
-            foreach(string id in grants.Keys)
+            foreach(string id in grants.Keys.ToArray())
                 if(Receive(id,connections.TryGetValue(id,out var item)&&(bool)((Dictionary<string,object>)item)["connected"],list))ready=ready??id;
             Deliveries=list.ToArray();
             if(ready!=null)return ready;
             if(grants.Count>0&&DateTime.UtcNow>writtenAt.AddSeconds(8)&&teamKey!=TeamKey())WriteProfiles();
         }else{
             if(!connected&&Watchdog&&DateTime.UtcNow>nextSearch)Search();
-            string old=Grant;bool changed=LoadBadge();
+            string old=Grant,previous=outgoing?.Request;bool changed=LoadBadge();
             if(old!=Grant||changed)Sync();
             if(changed)Sweep();
+            if(old!=Grant&&previous!=null&&Cancelled==previous)Retire(old);
             if(old!=Grant){Deliveries=new Delivery[0];traces.Clear();return "access";}
             var list=new List<Delivery>();
             if(CanPublish)Send(list,connections);

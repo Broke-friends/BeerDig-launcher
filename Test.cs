@@ -37,6 +37,8 @@ class Check {
         try{
             if(mode=="live")Live(engine);
             else if(mode=="branches")Lines(engine);
+            else if(mode=="cancel"){Cancellation(engine);ParallelUploads(engine);}
+            else if(mode=="cancel-ui")CancelWindow(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="desk")Desk(engine);
             else if(mode=="progress")Slow(engine);
@@ -121,6 +123,123 @@ class Check {
             return p.StandardOutput.ReadToEnd().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries).Length;
     }
     // Feature branches next to the main one.
+    static void Cancellation(string engine){
+        using(var owner=new Station("a",true,engine){Local=true,Port=34411})
+        using(var editor=new Station("c",false,engine){Local=true,Port=34412,Limit=2200})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34413}){
+            var bytes=new byte[32*1024*1024];new Random(44).NextBytes(bytes);Game("src",bytes);
+            Game("first",new byte[128]);Meet(owner,editor,"Builder");Meet(owner,tester,"Player");
+            owner.Member(editor.Id,"Builder",true);owner.Member(tester.Id,"Player",false);
+            owner.Publish("first","base","");owner.Start();editor.Start();tester.Start();
+            WaitFor(()=>{owner.Poll();editor.Poll();tester.Poll();return editor.CanPublish&&editor.CanCancelUpload&&Station.Version(tester.Offer)=="base";},"initial profile");
+            long old=Station.Revision(owner.Offer);
+            var cts=new CancellationTokenSource();
+            editor.Report=text=>cts.Cancel();
+            try{editor.Publish("src","stop","",Station.MainName,cts.Token);throw new Exception("prepared after cancellation");}catch(OperationCanceledException){}
+            editor.Report=text=>{};
+            CheckThat(editor.Pending==null&&!Directory.GetDirectories(editor.Destination,"*.next").Any(),"cancel during local preparation");
+            Delivery prior=null;
+            foreach(bool byOwner in new[]{false,true}){
+                long before=owner.Received();
+                editor.Publish("src","stop","",byOwner?"cancelled-branch":Station.MainName);
+                string request=editor.Pending,grant=editor.Grant;
+                WaitFor(()=>{editor.Poll();if(owner.Poll()!=null)throw new Exception("finished too early");return owner.Deliveries.Any(t=>t.Request==request)&&owner.Received()-before>262144;},"receiving a partial upload");
+                var current=owner.Deliveries.Single();
+                if(prior!=null)try{owner.CancelUpload(prior);throw new Exception("stale cancel accepted");}catch(InvalidOperationException){}
+                prior=current;
+                try{tester.CancelUpload(current);throw new Exception("tester cancelled upload");}catch(InvalidOperationException){}
+                if(byOwner)owner.CancelUpload(current);
+                else editor.CancelUpload(editor.Deliveries.Single());
+                long atCancel=owner.Received();Console.WriteLine("Sent before cancel "+(atCancel-before));
+                WaitFor(()=>{if(owner.Poll()!=null)throw new Exception("cancelled upload accepted");editor.Poll();tester.Poll();
+                    return editor.Pending==null&&editor.Cancelled==request&&editor.Grant!=grant&&owner.Deliveries.Length==0;},"cancel from "+(byOwner?"owner":"publisher"));
+                Console.WriteLine("After cancel "+(owner.Received()-atCancel));
+                CheckThat(owner.Received()-atCancel<8*1024*1024,"traffic stopped");
+                CheckThat(!Directory.Exists(Path.Combine(owner.Destination,grant))&&!Directory.Exists(Path.Combine(editor.Destination,grant)),"temporary upload removed on both computers");
+                CheckThat(Station.Revision(owner.Offer)==old&&Station.Revision(tester.Offer)==old&&owner.Branches.Length==1&&editor.CanPublish,"published build, branches and rights unchanged");
+            }
+            editor.Publish("first","offline","");var cancelled=editor.Pending;
+            editor.Stop();editor.CancelUpload(editor.Deliveries.Single());
+            using(var restart=new Station("c",false,engine){Local=true,Port=34412}){
+                restart.Loopback[owner.Id]=owner.Port;
+                CheckThat(restart.Deliveries.Single().Phase=="cancel","offline cancellation restored");
+                restart.Start();
+                WaitFor(()=>{if(owner.Poll()!=null)throw new Exception("offline cancellation lost");restart.Poll();return restart.Cancelled==cancelled&&restart.Pending==null;},"offline cancellation delivered");
+                restart.Publish("first","retry","");
+                WaitFor(()=>{restart.Poll();return owner.Poll()==restart.Id;},"retry on new channel");
+                var accept=new CancellationTokenSource();
+                owner.Report=text=>accept.Cancel();
+                try{owner.AcceptUpload(restart.Id,accept.Token);throw new Exception("cancel during check ignored");}catch(OperationCanceledException){}
+                owner.Report=text=>{};
+                WaitFor(()=>{owner.Poll();restart.Poll();return restart.Pending==null;},"owner stopped verification");
+                CheckThat(Station.Revision(owner.Offer)==old,"old revision kept after verification cancelled");
+                restart.Publish("first","retry","");
+                WaitFor(()=>{restart.Poll();return owner.Poll()==restart.Id;},"same version resent");
+                var finished=owner.Deliveries.Single();
+                owner.AcceptUpload(restart.Id);
+                WaitFor(()=>{owner.Poll();restart.Poll();tester.Poll();return Station.Version(tester.Offer)=="retry"&&restart.Pending==null;},"only approved revision visible");
+                try{owner.CancelUpload(finished);throw new Exception("cancel after publication");}catch(InvalidOperationException){}
+                CheckThat(Station.Version(owner.Offer)=="retry","late cancel rejected");
+            }
+        }
+    }
+    // Hold back both commit replies, then cancel just one publisher.
+    static void ParallelUploads(string engine){
+        using(var owner=new Station("owner",true,engine){Local=true,Port=34431})
+        using(var one=new Station("one",false,engine){Local=true,Port=34432})
+        using(var two=new Station("two",false,engine){Local=true,Port=34433}){
+            Meet(owner,one,"One");Meet(owner,two,"Two");
+            owner.Member(one.Id,"One",true);owner.Member(two.Id,"Two",true);
+            owner.Start();one.Start();two.Start();
+            WaitFor(()=>{owner.Poll();one.Poll();two.Poll();return one.CanCancelUpload&&two.CanCancelUpload;},"two publishers ready");
+            one.Publish("first","same","","drop");two.Publish("first","same","","keep");
+            WaitFor(()=>{CheckNoCommit(owner);return owner.Deliveries.Length==2&&owner.Deliveries.All(t=>t.Request!="");},"two concurrent transfers");
+            var second=two.Pending;
+            owner.CancelUpload(owner.Deliveries.Single(t=>t.Peer==one.Id));
+            WaitFor(()=>{one.Poll();two.Poll();string id=owner.Poll();
+                if(id!=null&&id!=two.Id)throw new Exception("wrong publisher");return id==two.Id;},"other upload still active");
+            owner.AcceptUpload(two.Id);
+            WaitFor(()=>{one.Poll();two.Poll();owner.Poll();return one.Pending==null&&two.Receipt==second;},"both publishers informed");
+            CheckThat(owner.Find("drop")==null&&Station.Version(owner.Find("keep").Offer)=="same"&&one.CanPublish&&two.CanPublish,"cancel isolated by publisher and request");
+        }
+        void CheckNoCommit(Station s){if(s.Poll()!=null)throw new Exception("published before confirmation");}
+    }
+    static void CancelWindow(string engine){
+        Application.EnableVisualStyles();
+        WindowsFormsSynchronizationContext.AutoInstall=false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using(var owner=new Station("a",true,engine){Local=true,Port=34421,Latest="http://127.0.0.1:1/"})
+        using(var editor=new Station("b",false,engine){Local=true,Port=34422,Limit=1900,Latest="http://127.0.0.1:1/"}){
+            var bytes=new byte[32*1024*1024];new Random(65).NextBytes(bytes);Game("src",bytes);
+            Game("base",new byte[128]);Meet(owner,editor,"Builder");owner.Member(editor.Id,"Builder",true);
+            owner.Publish("base","original","");
+            using(var boss=new Window(owner,false))using(var guest=new Window(editor,false)){
+                Window.Answer=_=>true;
+                foreach(var w in new[]{boss,guest}){
+                    w.StartPosition=FormStartPosition.Manual;w.Location=new System.Drawing.Point(-16000,-16000);
+                    w.ShowInTaskbar=false;w.Show();
+                }
+                ActionKey Find(Window w,string text)=>w.Controls.OfType<ActionKey>().FirstOrDefault(b=>b.Text==text&&b.Enabled&&b.Visible);
+                void Press(Window w,string text){
+                    WaitFor(()=>{Application.DoEvents();return Find(w,text)!=null;},"button "+text);
+                    Find(w,text).PerformClick();Application.DoEvents();
+                }
+                Press(guest,"Публикация");
+                var f=guest.Controls.OfType<Field>().Select(field=>field.Edit).ToArray();
+                f[0].Text=Path.GetFullPath("src");f[1].Text="withdraw";
+                foreach(bool incoming in new[]{false,true}){
+                    Press(guest,"Опубликовать");
+                    WaitFor(()=>{Application.DoEvents();return Find(boss,"Отменить приём")!=null&&Find(guest,"Отменить отправку")!=null;},"both see this request");
+                    guest.Snapshot("outgoing.png");boss.Snapshot("incoming.png");
+                    var req=editor.Pending;
+                    if(incoming)Press(boss,"Отменить приём");else Press(guest,"Отменить отправку");
+                    WaitFor(()=>{Application.DoEvents();return editor.Cancelled==req&&editor.Pending==null&&Find(guest,"Опубликовать")!=null&&Find(boss,"Отменить приём")==null;},"cancel confirmed in both windows");
+                    CheckThat(Station.Version(owner.Offer)=="original"&&Station.Version(editor.Offer)=="original","did not replace live version");
+                }
+                foreach(var w in new[]{guest,boss}){w.Close();WaitFor(()=>{Application.DoEvents();return !w.Visible;},"closed window");}
+            }
+        }
+    }
     static void Lines(string engine){
         using(var owner=new Station("a",true,engine){Local=true,Port=34391})
         using(var tester=new Station("b",false,engine){Local=true,Port=34392})

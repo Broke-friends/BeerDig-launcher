@@ -27,6 +27,26 @@ sealed partial class Station : IDisposable {
     static string Hash(byte[] bytes) {using(var sha=SHA256.Create())return Hex(sha.ComputeHash(bytes));}
     static string Hex(byte[] b){return BitConverter.ToString(b).Replace("-","");}
     static string Digest(string f){using(var sha=SHA256.Create())using(var stream=File.OpenRead(f))return Hex(sha.ComputeHash(stream));}
+    // Hash in chunks so a single large Unity archive cannot block cancellation.
+    static string Digest(string f,CancellationToken stop,string copyTo=null){
+        if(!stop.CanBeCanceled){
+            if(copyTo==null)return Digest(f);
+            File.Copy(f,copyTo);File.SetAttributes(copyTo,FileAttributes.Normal);
+            return Digest(copyTo);
+        }
+        using(var sha=SHA256.Create())
+        using(var stream=File.OpenRead(f))
+        using(var output=copyTo==null?null:File.Create(copyTo)){
+            var buffer=new byte[(int)Math.Min(64*1024,Math.Max(1L,stream.Length))];
+            for(int n;(n=stream.Read(buffer,0,buffer.Length))>0;){
+                stop.ThrowIfCancellationRequested();
+                output?.Write(buffer,0,n);
+                sha.TransformBlock(buffer,0,n,null,0);
+            }
+            sha.TransformFinalBlock(Array.Empty<byte>(),0,0);
+            return Hex(sha.Hash);
+        }
+    }
     static RSACryptoServiceProvider Rsa() {
         var csp=new CspParameters{Flags=CspProviderFlags.CreateEphemeralKey};
         return new RSACryptoServiceProvider(2048,csp);
@@ -103,7 +123,8 @@ sealed partial class Station : IDisposable {
         foreach(var f in new[]{"BigDig.exe","UnityPlayer.dll",@"BigDig_Data\globalgamemanagers"})
             if(!File.Exists(Path.Combine(dir,f)))throw new IOException(L("Нужна папка готовой игры. Отсутствует ","Choose the folder of a finished game. Missing: ")+f);
     }
-    public void Publish(string source,string version,string notes,string branch=MainName){
+    public void Publish(string source,string version,string notes,string branch=MainName,CancellationToken stop=default(CancellationToken)){
+        if(!Host&&Pending!=null)throw new IOException(L("Дождись завершения отправки или отмени её","Wait for the upload to finish or cancel it first"));
         if(!CanPublish)throw new InvalidOperationException(L("Нет права публикации","You have no right to publish"));
         source=Path.GetFullPath(source).TrimEnd('\\')+"\\";
         if((Root+"\\").StartsWith(source,StringComparison.OrdinalIgnoreCase)||source.StartsWith(Root+"\\",StringComparison.OrdinalIgnoreCase))throw new IOException(L("Выбери отдельную папку билда","Choose a separate folder with the build"));
@@ -111,30 +132,41 @@ sealed partial class Station : IDisposable {
         if(string.IsNullOrWhiteSpace(version)||version.Length>48)throw new IOException(L("Укажи версию до 48 знаков","Enter a version of up to 48 characters"));
         branch=BranchName(branch);
         if(branch!=MainName&&!Host&&!Branching)throw new IOException(L("У администратора старый лаунчер, он умеет раздавать только ","The administrator has an old launcher that can only share ")+MainName);
-        var files=Walk(source).ToArray();
+        var files=Walk(source).Select(f=>{stop.ThrowIfCancellationRequested();return f;}).ToArray();
         RequireSpace(files.Sum(f=>new FileInfo(f).Length));
         var place=Host?FindOrCreate(branch):null;
         string target=Host?place.Cache:Upload(Grant);
         string next=target+".next";
         Clean(next);Directory.CreateDirectory(Path.Combine(next,".stfolder"));
         var doc=new XElement("release",new XAttribute("version",version),new XAttribute("revision",Host?NextRevision(place):DateTime.UtcNow.Ticks),new XElement("notes",notes));
-        int i=0;
-        foreach(string file in files){
-            string rel=file.Substring(source.Length);
-            if(rel==PassFile)continue;
-            if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException(L("Лишний файл ","Unexpected file ")+rel);
-            string dest=Safe(next,rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(dest));
-            Report(L("Подготовка   ","Preparing   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
-            File.Copy(file,dest);
-            File.SetAttributes(dest,FileAttributes.Normal);
-            doc.Add(new XElement("file",new XAttribute("name",rel),new XAttribute("bytes",new FileInfo(dest).Length),new XAttribute("hash",Digest(dest))));
-        }
-        if(Host){Release(place,doc);return;}
-        doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
-        if(branch!=MainName)doc.Add(new XAttribute("branch",branch));
-        doc.Save(Parked(next));
-        Replace(target);scan=null;
+        try{
+            int i=0;
+            foreach(string file in files){
+                stop.ThrowIfCancellationRequested();
+                string rel=file.Substring(source.Length);
+                if(rel==PassFile)continue;
+                if(rel==Manifest||rel==UploadManifest||rel.StartsWith("."))throw new IOException(L("Лишний файл ","Unexpected file ")+rel);
+                string dest=Safe(next,rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                Report(L("Подготовка   ","Preparing   ")+(++i)+" / "+files.Length+"   "+Path.GetFileName(file));
+                string hash=Digest(file,stop,dest);
+                doc.Add(new XElement("file",new XAttribute("name",rel),new XAttribute("bytes",new FileInfo(dest).Length),new XAttribute("hash",hash)));
+            }
+            stop.ThrowIfCancellationRequested();
+            if(Host){Release(place,doc);return;}
+            if(CanCancelUpload)doc.Add(new XAttribute("handoff",1));
+            doc.Add(new XAttribute("grant",Grant),new XAttribute("submission",Guid.NewGuid().ToString("N")));
+            if(branch!=MainName)doc.Add(new XAttribute("branch",branch));
+            doc.Save(Parked(next));
+            stop.ThrowIfCancellationRequested();
+            Replace(target);scan=null;
+            AnnounceUpload();
+            // The folder swap can finish after the user clicked Cancel.
+            if(stop.IsCancellationRequested&&outgoing?.Managed==true){
+                CancelUpload(outgoing);
+                stop.ThrowIfCancellationRequested();
+            }
+        }catch(OperationCanceledException){Clean(next);throw;}
     }
     XElement Sign(XElement doc){
         using(var rsa=Rsa()){

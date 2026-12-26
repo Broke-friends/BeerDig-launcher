@@ -218,7 +218,7 @@ sealed partial class Station {
     }
     void Expel(string id){
         Peers=Without(Peers,id);seats=Without(seats,id);
-        grants.Remove(id);receipts.Remove(id);refusals.Remove(id);traces.Remove(id);
+        grants.Remove(id);receipts.Remove(id);cancelled.Remove(id);ClearTransfer(id);
         Tickets=Tickets.Where(t=>t.Peer!=id&&!(t.Free&&t.Old==id)).ToArray();
     }
     // New names and keys from the people who are already in the list.
