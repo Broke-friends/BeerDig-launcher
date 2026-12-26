@@ -16,9 +16,13 @@ sealed class Branch {
     public readonly string Key,Name,Home,Cache,Game,Folder;
     public XElement Offer,Installed;
     public bool Download,Closed,Leaving;
-    public double Progress;
+    public double Progress,Rate;
+    public long Tick,Last;
+    public DeltaState Delta;
+    public bool UsePatch;
     public string Hint="",Pass="";
     public bool Main=>Key=="";
+    public string PacketFile=>Path.Combine(Home,"delta-packet.txt");
     public string Mark=>Path.Combine(Home,"downloading");
     public bool Cached=>File.Exists(Path.Combine(Cache,Station.Manifest));
     public bool Playable=>Installed!=null&&File.Exists(Path.Combine(Game,"BigDig.exe"));
@@ -64,6 +68,7 @@ sealed partial class Station {
         Recover(b.Cache);Recover(b.Game);
         try{b.Installed=Build(b,b.Game);}catch(Exception e) when(!b.Main&&(e is IOException||e is XmlException||e is FormatException)){b.Installed=null;}
         b.Download=!Host&&File.Exists(b.Mark);
+        b.UsePatch=b.Download&&File.ReadAllText(b.Mark)=="delta1";
     }
     // The owner's list is in the settings. A player finds the branches that were downloaded before on the disk.
     void LoadBranches(IEnumerable<XElement> saved){
@@ -80,11 +85,11 @@ sealed partial class Station {
     }
     // Takes the branches from the signed profile. True means that the shared folders have to be updated.
     bool TakeOffers(XElement profile){
-        string Shared()=>string.Join(" ",Branches.Where(IsShared).Select(b=>b.Key));
+        string Shared()=>string.Join(" ",Branches.Where(IsShared).Select(b=>b.Folder).Concat(Branches.Where(WantsMap).Select(MapId)));
         string before=Shared();
         var known=Branches.Where(b=>!b.Main).ToDictionary(b=>b.Key);var list=new List<Branch>{Master};
         Master.Offer=profile.Element("offer");Master.Closed=Master.Offer==null&&Master.Installed!=null&&profile.Element("branch")!=null;
-        if(Master.Closed&&Master.Download){Master.Download=false;File.Delete(Master.Mark);}
+        if(Master.Closed&&Master.Download){Master.Download=Master.UsePatch=false;File.Delete(Master.Mark);}
         Branching=(string)profile.Attribute("branches")=="1";
         foreach(var e in profile.Elements("branch")){
             string key=(string)e.Attribute("key");
@@ -95,7 +100,8 @@ sealed partial class Station {
         // The administrator closed these branches. A downloaded game stays until the player removes it.
         foreach(var b in known.Values){
             b.Offer=null;b.Closed=true;
-            if(b.Download){b.Download=false;File.Delete(b.Mark);}
+            if(b.Download){b.Download=b.UsePatch=false;File.Delete(b.Mark);}
+            ForgetPlan(b);
             if(b.Installed!=null)list.Add(b);
         }
         Branches=Sorted(list);
@@ -125,17 +131,22 @@ sealed partial class Station {
         if(free>=0&&free<bytes+1073741824)throw new IOException(string.Format(L("Нужно {0:0.0} ГиБ свободного места, есть {1:0.0}. Удали ненужную ветку.","{0:0.0} GiB of free space needed, {1:0.0} available. Remove a branch you don't need."),bytes/1073741824d+1,free/1073741824d));
     }
     public void SetDownload(bool enable)=>SetDownload(Current,enable);
-    public void SetDownload(Branch b,bool enable){
+    public void SetDownload(Branch b,bool enable,bool repair=false){
         if(Host)throw new InvalidOperationException();
         if(enable){
             if(Over)throw new IOException(L("Срок доступа закончился","Your access has ended"));
-            if(!b.Cached&&!b.Download)RequireSpace(Size(b.Offer));
+            var patch=!repair&&b.Outdated&&b.Delta?.Revision==Revision(b.Offer)?b.Delta.Plan:null;
+            if(patch!=null)RequireSpace(Size(b.Offer)+(File.Exists(Path.Combine(PacketPath(patch.Id),"data.bin"))?0:patch.Bytes));
+            else if(!b.Cached&&!b.Download)RequireSpace(Size(b.Offer));
             Directory.CreateDirectory(b.Home);
             if(!b.Main)Write(Path.Combine(b.Home,"name.txt"),b.Name);
-            Write(b.Mark,"1");
-        }else File.Delete(b.Mark);
+            if(patch!=null)RememberPacket(b,patch);
+            Write(b.Mark,patch==null?"1":"delta1");
+            b.UsePatch=patch!=null;
+            if(b.UsePatch)b.Delta.Reannounce=DateTime.UtcNow.AddSeconds(12);
+        }else{File.Delete(b.Mark);b.UsePatch=false;}
         if(Ready==b)Ready=null;
-        b.Download=enable;b.Progress=0;b.Hint=L("Получаем список файлов…","Getting the list of files…");
+        b.Download=enable;b.Tick=0;b.Rate=0;b.Progress=0;b.Hint=L("Получаем список файлов…","Getting the list of files…");
         Inspect();Sync();
     }
     // Unshare only the selected download. On update, keep the paused cache so
@@ -172,6 +183,7 @@ sealed partial class Station {
         if(!Branches.Contains(b))throw new InvalidOperationException(L("Ветка больше недоступна","The branch is no longer available"));
         RequireClosedGame(b);
         if(!Host){
+            ForgetPlan(b);
             if(b.Download)SetDownload(b,false);
             ClearCache(b);
         }
@@ -185,12 +197,12 @@ sealed partial class Station {
             else b.Closed=false;
         }
         if(!Visible.Contains(Current))Select(Visible.FirstOrDefault(x=>x.Offer!=null)??Master);
-        Inspect();
+        Inspect();Sync();SweepPackets();CleanSoon(Maps(b));
     }
     // The branch disappears for everybody. The players keep the game that they have already installed.
     public void CloseBranch(Branch b){
         if(!Host||b.Main)throw new InvalidOperationException();
-        RequireClosedGame(b);
+        RequireClosedGame(b);StopDelta(b);
         Branches=Branches.Where(x=>x!=b).ToArray();
         foreach(var g in Groups)g.Branches=g.Branches.Where(key=>key!=b.Key).ToArray();
         if(Current==b)Select(Master);

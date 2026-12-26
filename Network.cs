@@ -94,7 +94,7 @@ sealed partial class Station {
             Directory.CreateDirectory(Path.Combine(path,".stfolder"));
             list.Add(new Share{Id=id,Label=label,Path=path,Send=send,Rescan=rescan,Delay=delay,Paused=paused||held.Contains(path),Peers=peers});
         }
-        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&!b.Download,Peers.Keys.Where(id=>!Host||Served(id,b)).ToArray());
+        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&(!b.Download||b.UsePatch),Peers.Keys.Where(id=>!Host||Served(id,b)).ToArray());
         foreach(string peer in Peers.Keys){
             string id=Host?peer:Id;
             Add(BadgeId(id),BadgeId(id),Badge(id),Host,60,1,false,peer);
@@ -106,6 +106,7 @@ sealed partial class Station {
             string grant=Host?(IsEditor(id)?grants[id]:null):Grant;
             if(Guid.TryParseExact(grant,"N",out _))Add("bd-push-"+grant,"bd-push-"+grant,Upload(grant),!Host,60,1,!Host&&Withdrawing,peer);
         }
+        AddDeltaShares(list);
         return list;
     }
     string[] Addresses(string id){
@@ -254,7 +255,7 @@ sealed partial class Station {
         long total=Convert.ToInt64(stat["globalBytes"]),left=Convert.ToInt64(stat["needBytes"]);
         bool ready=(string)stat["state"]=="idle"&&Convert.ToInt64(stat["needTotalItems"])==0&&Convert.ToInt64(stat["errors"])==0&&total>0;
         percent=total==0||ready?0:100*(1-(double)left/total);
-        message=ready||total==0?L("Получаем список файлов…","Getting the list of files…"):string.Format(L("{0:0.#}%   ·   осталось {1:0.0} МБ","{0:0.#}%   ·   {1:0.0} MB left"),percent,left/1048576d);
+        message=ready||total==0?L("Получаем список файлов…","Getting the list of files…"):ProgressText(b,total,left);
         if(Convert.ToInt64(stat["errors"])>0)message=L("Ошибка синхронизации, см. transport.log","Transfer error, see transport.log");
         return ready;
     }
@@ -269,7 +270,7 @@ sealed partial class Station {
     internal int EngineId=>proc.Id; // for the network test
     // For the network test: the process disappears without a goodbye.
     internal void Crash(){leash.Dispose();leash=null;proc.WaitForExit(5000);proc.Dispose();proc=null;}
-    public void Dispose(){Stop();if(leash!=null){leash.Dispose();leash=null;}}
+    public void Dispose(){StopWorkers();Stop();if(leash!=null){leash.Dispose();leash=null;}}
 }
 // The engine must not outlive a launcher that was closed through the Task Manager. An orphan keeps the
 // profile locked, and the next start would fail.

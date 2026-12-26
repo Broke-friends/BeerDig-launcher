@@ -14,6 +14,10 @@ The language is taken from Windows. The RU/EN button at the top changes it.
 2. Start BigDigLauncher.exe, paste the key from the invitation, enter your name and press "Join". You can paste the whole letter, the launcher finds the key in it.
 3. The "Install" button appears. Later the same button says "Play" or "Update". Close the game before updating.
 
+For smaller updates, update the launcher on both the administrator's and the player's computers. For large games, the launcher compares an index of the latest build with the installed version on the same branch. You can skip releases. The Game tab shows the download size and how much can be reused before you press Update. The index and protocol overhead are extra. Speed and remaining time are estimates based on transfer progress.
+
+First installs, repairs, older launchers and builds without an index use standard synchronization. Keep enough free space for the download and a complete copy of the new build. The existing game stays in place during reconstruction and verification.
+
 On the Game tab, choose "Cancel download" to stop downloading. Cancelling a first installation removes temporary files. Cancelling an update keeps your installed game and cached files until you choose "Update" again. During file verification, use "Cancel install".
 
 To free up space, close the game, choose "Remove build" and confirm. Cancel any active download for that branch first. This removes the selected branch's local game files and keeps your profile and other branches. The administrator's published copy stays available to players.
@@ -63,6 +67,8 @@ The "Branch" field decides where the build goes. Everybody gets master as the ma
 The "Team" tab shows who is online and who has which build. Only the administrator can change the list.
 
 ## For the administrator
+
+The launcher automatically indexes published builds of 64 MiB or more, including existing releases. Allow extra temporary disk space for each distinct set of missing pieces. Players who need the same pieces share a single packet. Keep the launcher open during updates.
 
 A new team is created once: start the launcher and press "Create my own team" instead of entering a key. This computer becomes the administrator.
 

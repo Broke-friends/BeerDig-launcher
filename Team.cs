@@ -14,6 +14,7 @@ namespace BigDig {
 sealed class Player {
     public string Id="",Name="",Version="",Link="",App="",Key="",Loads="",Place="",Wish="",Proof=""; // Place is the group
     public long Revision,Stamp;
+    public XElement[] Requests;
     public bool Owner,Editor,Online,Known,Loading,Ended;
     public double Percent=-1;
     public DateTime Seen;
@@ -141,6 +142,8 @@ sealed partial class Station {
             foreach(var b in Branches.Where(b=>b.Offer!=null&&Allowed(id,b))){
                 var offer=new XElement(b.Main?"offer":"branch",new XAttribute("version",Version(b.Offer)),
                     new XAttribute("revision",Revision(b.Offer)),new XAttribute("size",Size(b.Offer)),new XElement("notes",Notes(b.Offer)));
+                string map=AdvertiseMap(b);
+                if(map!="")offer.Add(new XAttribute("map",map));
                 if(!b.Main)offer.Add(new XAttribute("key",b.Key),new XAttribute("name",b.Name));
                 badge.Add(offer);
             }
@@ -198,7 +201,7 @@ sealed partial class Station {
         Name=(string)p.Attribute("name");Grant=(string)p.Attribute("grant")??"";
         Receipt=(string)p.Attribute("receipt");refusal=(string)p.Attribute("refused")??"";trouble=(string)p.Attribute("trouble")??"";bool changed=TakeOffers(p);
         handled=(long?)p.Attribute("stamp")??-1;NameRefused=handled==stamp&&p.Attribute("taken")!=null;
-        TakePass(p);
+        bool expired=Over;TakePass(p);if(expired!=Over)changed=true;
         CanCancelUpload=(string)p.Attribute("handoff")=="1";
         Cancelled=(string)p.Attribute("cancelled");
         string confirm=(string)p.Attribute("ready");
@@ -218,7 +221,7 @@ sealed partial class Station {
         if(Host)return;
         XAttribute[] about(Branch b)=>new[]{new XAttribute("version",b.Playable?Version(b.Installed):""),new XAttribute("revision",b.Playable?Revision(b.Installed):0),new XAttribute("loading",b.Download)};
         string path=Path.Combine(PathIn("State"),StateFile);
-        string text=new XElement("state",new XAttribute("app",App),stamp==0?null:new[]{new XAttribute("name",wish),new XAttribute("stamp",stamp)},ticket==""?null:new XAttribute("proof",Proof(ticket,Id)),about(Master),new XAttribute("current",Current.Key),Signal(),
+        string text=new XElement("state",new XAttribute("app",App),stamp==0?null:new[]{new XAttribute("name",wish),new XAttribute("stamp",stamp)},ticket==""?null:new XAttribute("proof",Proof(ticket,Id)),about(Master),new XAttribute("current",Current.Key),Signal(),Requests(),
             Branches.Where(b=>!b.Main&&(b.Playable||b.Download)).Select(b=>new XElement("build",new XAttribute("key",b.Key),about(b)))).ToString();
         Directory.CreateDirectory(PathIn("State"));
         if(!File.Exists(path)||File.ReadAllText(path)!=text)Write(path,text);
@@ -233,9 +236,12 @@ sealed partial class Station {
             // The report is a small file. Nobody may fill the disk of the administrator through this folder.
             if(Directory.Exists(StateOf(p.Id))&&new DirectoryInfo(StateOf(p.Id)).GetFiles().Any(f=>f.Length>1048576)&&held.Add(StateOf(p.Id)))rules="";
             var info=new FileInfo(path);
-            if(!info.Exists||info.Length>4096)return;
+            if(!info.Exists||info.Length>1048576)return;
             using(var reader=XmlReader.Create(path,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit})){
                 var x=XElement.Load(reader);
+                p.Requests=x.Elements("delta").GroupBy(d=>(string)d.Attribute("branch")).Select(g=>g.First()).Take(Branches.Length).ToArray();
+                x.Elements("delta").Remove();
+                if(x.ToString(SaveOptions.DisableFormatting).Length>4096){p.Requests=null;return;}
                 p.App=Clip((string)x.Attribute("app"),16);p.Wish=Clip((string)x.Attribute("name"),64);p.Stamp=(long?)x.Attribute("stamp")??0;p.Proof=Clip((string)x.Attribute("proof"),32);p.Key=Clip((string)x.Attribute("current"),8);
                 var builds=new Dictionary<string,XElement>{{"",x}};
                 foreach(var e in x.Elements("build"))builds[(string)e.Attribute("key")]=e;
@@ -263,7 +269,11 @@ sealed partial class Station {
                     announced.TryGetValue(p.Id,out var before);
                     if((before??"")!=p.Loads){announced[p.Id]=p.Loads;if(p.Loads!="")Announce(p.Id);}
                     var branch=Branches.FirstOrDefault(b=>b.Key==p.Key);
-                    if(p.Loading&&branch!=null&&Served(p.Id,branch))p.Percent=Convert.ToDouble(Get("db/completion?folder="+branch.Folder+"&device="+p.Id)["completion"]);
+                    if(p.Loading&&branch!=null&&Served(p.Id,branch)){
+                        var packet=packets.FirstOrDefault(e=>e.Value.Branch==branch&&e.Value.Peers.Contains(p.Id));
+                        if(packet.Key!=null||p.Requests?.Any(r=>(string)r.Attribute("branch")==branch.Key)!=true)
+                            p.Percent=Convert.ToDouble(Get("db/completion?folder="+(packet.Key??branch.Folder)+"&device="+p.Id)["completion"]);
+                    }
                 }
                 if(!p.Online)announced.Remove(p.Id);
                 if(seen.TryGetValue(p.Id,out var row)&&DateTime.TryParse((string)((Dictionary<string,object>)row)["lastSeen"],CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal,out var when)&&when.Year>2000)p.Seen=when;
@@ -484,7 +494,7 @@ sealed partial class Station {
         else if(Linked)Seek(15);
         Linked=connected;
         if(Host){
-            Survey(connections);Tend();
+            Survey(connections);Tend();ServeDeltas();
             var list=new List<Delivery>();string ready=null;
             foreach(string id in grants.Keys.ToArray())
                 if(Receive(id,connections.TryGetValue(id,out var item)&&(bool)((Dictionary<string,object>)item)["connected"],list))ready=ready??id;
@@ -494,14 +504,19 @@ sealed partial class Station {
         }else{
             if(!connected&&Watchdog&&DateTime.UtcNow>nextSearch)Search();
             string old=Grant,previous=outgoing?.Request;bool changed=LoadBadge();
-            if(old!=Grant||changed)Sync();
+            if(old!=Grant||changed){Inspect();Sync();}
             if(changed)Sweep();
             if(old!=Grant&&previous!=null&&Cancelled==previous)Retire(old);
             if(old!=Grant){Deliveries=new Delivery[0];traces.Clear();return "access";}
             var list=new List<Delivery>();
+            PlanDeltas();
             if(CanPublish)Send(list,connections);
             Deliveries=list.ToArray();
             foreach(var b in Branches.Where(b=>b.Download)){
+                if(b.UsePatch){
+                    if(PatchReady(b)){Ready=b;return "apply";}
+                    continue;
+                }
                 if(Status(b,out string message,out double pct)){
                     var local=Build(b,b.Cache);
                     if(local!=null&&Revision(local)>=Revision(b.Offer)&&Revision(local)>=Revision(b.Installed)){Ready=b;return "apply";}
