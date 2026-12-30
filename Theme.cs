@@ -72,7 +72,7 @@ static class Art {
 }
 sealed class ActionKey:Control,IButtonControl {
     bool primary,hover,held,space;
-    public bool Chrome,Profile,Hero,Plain;
+    public bool Chrome,Profile,Hero,Plain,IconOnly;
     public string Subtitle="";
     public Bitmap Header;
     public bool Primary {
@@ -143,15 +143,18 @@ sealed class ActionKey:Control,IButtonControl {
         if(!Plain||hot||down||Primary)
             using(var path=Art.Round(new Rectangle(1,1,Width-2,Height-2),Hero?13:9))
             using(var brush=new SolidBrush(Fill(enabled,hot,down)))g.FillPath(brush,path);
-        if(Hero){
-            using(var fgBrush=new SolidBrush(Art.Bg))
+        if(Hero||IconOnly){
+            using(var fgBrush=new SolidBrush(IconOnly?(enabled?Art.Light:Art.Dim):Art.Bg))
             using(var pen=new Pen(Art.Bg,2.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
-                int y=Height/2,x=34;
-                if(Text==L("Играть","Play"))g.FillPolygon(fgBrush,new[]{new Point(x-6,y-9),new Point(x+9,y),new Point(x-6,y+9)});
+                int y=Height/2+(down?1:0),x=IconOnly?Width/2:34;
+                if(Text==L("Пауза","Pause")){
+                    g.FillRectangle(fgBrush,x-7,y-9,5,18);g.FillRectangle(fgBrush,x+2,y-9,5,18);
+                }
+                else if(Text==L("Играть","Play")||Text==L("Продолжить","Resume"))g.FillPolygon(fgBrush,new[]{new Point(x-6,y-9),new Point(x+9,y),new Point(x-6,y+9)});
                 else if(Text==L("Обновить","Update")){g.DrawArc(pen,x-8,y-8,16,16,32,280);g.DrawLines(pen,new[]{new Point(x+1,y-4),new Point(x+8,y-4),new Point(x+8,y-11)});}
                 else{g.DrawLine(pen,x,y-10,x,y+4);g.DrawLines(pen,new[]{new Point(x-6,y-1),new Point(x,y+5),new Point(x+6,y-1)});g.DrawLine(pen,x-9,y+10,x+9,y+10);}
             }
-            Art.Type(g,Text,43,down?1:0,Width-63,Height,20,Art.Bg,true,true);
+            if(!IconOnly)Art.Type(g,Text,43,down?1:0,Width-63,Height,20,Art.Bg,true,true);
             return;
         }
         Color fg=Primary?Art.Bg:!enabled?Art.Dim:Text==L("Удалить","Remove")?Art.C(0xffb49e):Art.Light;

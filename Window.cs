@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Linq;
 using System.Xml.Linq;
 using System.Drawing;
@@ -57,6 +58,12 @@ class Window:Form {
         Shown+=async(o,e)=>{
             Go(Page.Home);
             if(preview)return;
+            if(!s.Host&&!s.Local){
+                try{
+                    NetworkChange.NetworkAddressChanged+=s.NetworkChanged;
+                    Disposed+=(sender,args)=>NetworkChange.NetworkAddressChanged-=s.NetworkChanged;
+                }catch(NetworkInformationException){} // the regular connection checks still run
+            }
             await Work(()=>s.Start(),"");
             timer.Start();
         };
@@ -191,7 +198,8 @@ class Window:Form {
     bool Has(Branch b)=>b.Installed!=null&&(preview||b.Playable);
     bool NeedsUpdate=>s.Current.Outdated;
     bool Installed=>Has(s.Current);
-    string MainTitle=>installing==s.Current?L("Установка…","Installing…"):s.Download?L("Загрузка…","Downloading…"):!Installed?L("Установить","Install"):NeedsUpdate?L("Обновить","Update"):L("Играть","Play");
+    static string PauseTitle(Branch b)=>b.Paused?L("Продолжить","Resume"):L("Пауза","Pause");
+    string MainTitle=>installing==s.Current?L("Установка…","Installing…"):s.Download?PauseTitle(s.Current):!Installed?L("Установить","Install"):NeedsUpdate?L("Обновить","Update"):L("Играть","Play");
     void RefreshDownload(){
         if(stopDownload==null)return;
         bool applying=installing==s.Current;
@@ -205,7 +213,7 @@ class Window:Form {
         if(profile!=null&&!profile.IsDisposed){profile.Text=UserName;profile.Subtitle=UserRole;profile.Invalidate();}
         if(cta!=null&&!cta.IsDisposed){
             cta.Text=MainTitle;
-            cta.Enabled=!working&&!s.Download&&!Barred&&!s.Planning(s.Current)&&(Installed||s.Offer!=null);
+            cta.Enabled=!working&&!Barred&&(s.Download||!s.Planning(s.Current)&&(Installed||s.Offer!=null));
         }
         RefreshDownload();RefreshTransfer();
         Invalidate();
@@ -510,7 +518,11 @@ class Window:Form {
         for(int i=0;i<Math.Min(Rows,list.Length-offset);i++){
             var b=list[offset+i];int y=227+52*i;
             if(b!=s.Current)ButtonAt(L("Выбрать","Choose"),706,y,110,36,()=>SelectBranch(b),true);
-            if(b.Download)ButtonAt(L("Отменить","Cancel"),826,y,134,36,()=>CancelDownload(b));
+            if(b.Download){
+                var toggle=ButtonAt(PauseTitle(b),826,y,36,36,()=>TogglePause(b));
+                toggle.IconOnly=true;toggle.AccessibleName=toggle.Text;
+                ButtonAt(L("Отменить","Cancel"),868,y,92,36,()=>CancelDownload(b));
+            }
             else if(s.Host?!b.Main:b.Stored)ButtonAt(s.Host?L("Закрыть","Close"):L("Удалить","Remove"),826,y,134,36,()=>{if(s.Host)DropBranch(b);else RemoveGame(b);});
         }
         Pager(list.Length);
@@ -533,6 +545,11 @@ class Window:Form {
             if(!Confirm(message,L("Удалить с компьютера?","Remove from this computer?"),L("Удалить","Remove")))return;
         }finally{confirmingRemoval=false;}
         if(await Work(()=>s.Remove(b),L("Сборка удалена с компьютера","Build removed from this computer")))Go(page);
+    }
+    async void TogglePause(Branch b){
+        if(working||!b.Download)return;
+        bool pause=!b.Paused;
+        if(await Work(()=>s.SetPaused(b,pause),"")&&page==Page.Branches)Go(page);
     }
     async void CancelDownload(Branch b){
         if(installing==b){installStop.Cancel();RefreshDownload();return;}
@@ -622,6 +639,7 @@ class Window:Form {
     }
     void MainAction(){
         if(Barred)return;
+        if(s.Download){TogglePause(s.Current);return;}
         if(!Installed||NeedsUpdate){Download(false);return;}
         Process.Start(new ProcessStartInfo(Path.Combine(s.Game,"BigDig.exe")){WorkingDirectory=s.Game,UseShellExecute=false});
     }
@@ -692,7 +710,7 @@ class Window:Form {
         Alarm();RefreshHome();
     }
     // Everything that decides which buttons a page has.
-    string Look()=>string.Join(",",People.Skip(offset).Take(Rows).Select(p=>p.Id+p.Name))+People.Length+"|"+string.Join(",",Places)+"|"+Tickets.Count(t=>t.Free)+"/"+Tickets.Length+"|"+(s.Name==null)+Barred+"|"+s.Current.Key+"|"+string.Join("|",s.Branches.Select(b=>b.Key+","+Station.Revision(b.Offer)+","+b.Stored+","+b.Closed+","+b.Download));
+    string Look()=>string.Join(",",People.Skip(offset).Take(Rows).Select(p=>p.Id+p.Name))+People.Length+"|"+string.Join(",",Places)+"|"+Tickets.Count(t=>t.Free)+"/"+Tickets.Length+"|"+(s.Name==null)+Barred+"|"+s.Current.Key+"|"+string.Join("|",s.Branches.Select(b=>b.Key+","+Station.Revision(b.Offer)+","+b.Stored+","+b.Closed+","+b.Download+","+b.Paused));
     string SearchHint(){
         double wait=s.Waiting.TotalSeconds;
         return wait<25?L("Подключаемся к администратору…","Connecting to the administrator…"):wait<100?L("Ищем администратора. Обычно хватает минуты, ничего нажимать не нужно","Looking for the administrator. It usually takes a minute, just wait"):
@@ -721,7 +739,9 @@ class Window:Form {
                 (NeedsUpdate||!Installed)?s.UpdateSize(s.Current):
                 (s.Linked||s.Host?L("Установлена последняя версия","The latest version is installed")+(s.Until==DateTime.MaxValue||s.Host?"":"   ·   "+L("доступ до ","access until ")+s.Until.ToLocalTime().AddSeconds(-1).ToString("dd.MM.yyyy")):L("Автономный режим","Offline"));
             if(s.Download&&!Barred){
-                prompt=s.Linked?s.Current.Hint:SearchHint();
+                string position=s.Current.Progress.ToString("0.#")+"%";
+                prompt=s.Current.Paused?L("На паузе","Paused")+"   ·   "+position:s.Linked?s.Current.Hint:
+                    position+"   ·   "+L("Восстанавливаем соединение. Загрузка продолжится автоматически","Reconnecting. The download will resume automatically");
                 using(var b=new SolidBrush(Art.Edge))g.FillRectangle(b,50,468,270,5);
                 using(var b=new SolidBrush(Art.Amber))g.FillRectangle(b,50,468,(int)Math.Min(270,2.7*s.Current.Progress),5);
             }
@@ -836,7 +856,7 @@ class Window:Form {
                 TextAt(b.Name,68,y+3,350,25,16,true,b==s.Current?Art.Amber:Art.Light);
                 Note(shown==null?L("сборок пока нет","no builds yet"):Station.Version(shown)+"   ·   "+(Station.Size(shown)/1073741824d).ToString("0.0")+L(" ГиБ"," GiB"),68,y+25,350);
                 string state,more="";Color mark=Art.Dim;
-                if(b.Download){state=L("Скачивает  ","Downloading  ")+b.Progress.ToString("0")+"%";more=Has(b)?L("сейчас ","now ")+Station.Version(b.Installed):L("первая установка","first install");mark=Art.Amber;}
+                if(b.Download){state=(b.Paused?L("На паузе  ","Paused  "):L("Скачивает  ","Downloading  "))+b.Progress.ToString("0")+"%";more=Has(b)?L("сейчас ","now ")+Station.Version(b.Installed):L("первая установка","first install");mark=Art.Amber;}
                 else if(!Has(b)){state=L("Не установлена","Not installed");more=s.Host?L("игроки могут её скачать","players can download it"):"";}
                 else if(b.Closed){state=L("Установлена","Installed");more=L("закрыта, обновлений не будет","closed, no more updates");}
                 else if(b.Outdated){state=L("Есть обновление","Update available");more=L("сейчас ","now ")+Station.Version(b.Installed);mark=Art.Amber;}
@@ -959,9 +979,14 @@ class Window:Form {
             var branch=s.Master;
             branch.Delta=new DeltaState{Revision=Station.Revision(branch.Offer),Plan=new Patch{Bytes=5851881836}};
             shot("delta");
-            branch.Download=branch.UsePatch=true;branch.Progress=41;branch.Rate=8257536;
+            branch.Download=branch.UsePatch=true;branch.ProgressRevision=Station.Revision(branch.Offer);
+            branch.Total=5851881836;branch.Rate=8257536;
             branch.Tick=Stopwatch.GetTimestamp()-Stopwatch.Frequency;branch.Last=5851881836-3452618283-8257536;
-            branch.Hint=Station.ProgressText(branch,5851881836,3452618283);shot("downloading");
+            branch.Hint=Station.ProgressText(branch,5851881836,3452618283);
+            postponed=s.Update;Go(Page.Home);shot("downloading");
+            branch.Paused=true;shot("paused");
+            Go(Page.Branches);shot("branch-pause");
+            branch.Paused=false;postponed="";
             branch.Download=branch.UsePatch=false;branch.Delta=null;
         }
         s.Master.Installed=new XElement("release",new XAttribute("revision",2),new XAttribute("version","2026.12.24-1304"));

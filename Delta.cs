@@ -302,15 +302,15 @@ sealed partial class Station {
         packets.Clear();
     }
     void AddDeltaShares(List<Share> list){
-        void Add(string id,string dir,string[] peers){
+        void Add(string id,string dir,string[] peers,bool paused=false){
             Directory.CreateDirectory(Path.Combine(dir,".stfolder"));
-            list.Add(new Share{Id=id,Label=id,Path=dir,Send=Host,Paused=held.Contains(dir),Rescan=300,Delay=1,Peers=peers});
+            list.Add(new Share{Id=id,Label=id,Path=dir,Send=Host,Paused=paused||held.Contains(dir),Rescan=300,Delay=1,Peers=peers});
         }
         foreach(var b in Branches){
             if(Host&&CanIndex(b))Add(MapId(b),Maps(b),Peers.Keys.Where(p=>Served(p,b)).ToArray());
-            if(!Host&&WantsMap(b))Add(MapId(b),Maps(b),new[]{Publisher});
+            if(!Host&&WantsMap(b))Add(MapId(b),Maps(b),new[]{Publisher},b.Paused);
             if(!Host&&b.UsePatch&&b.Download&&b.Delta?.Plan is Patch patch&&patch.Bytes>0)
-                Add(patch.Id,PacketPath(patch.Id),new[]{Publisher});
+                Add(patch.Id,PacketPath(patch.Id),new[]{Publisher},b.Paused);
         }
         if(!Host)return;
         foreach(var pair in packets){
@@ -431,7 +431,7 @@ sealed partial class Station {
             if(b.UsePatch&&(!b.Outdated||MapTag(b)==""||Over||b.Closed)){
                 SetDownload(b,false);changed=true;continue;
             }
-            if(b.Closed||Over||!b.Outdated||b.Installed==null||MapTag(b)==""||b!=Current&&!b.UsePatch)continue;
+            if(b.Paused||b.Closed||Over||!b.Outdated||b.Installed==null||MapTag(b)==""||b!=Current&&!b.UsePatch)continue;
             var d=b.Delta??(b.Delta=new DeltaState{Revision=rev,Base=Revision(b.Installed)});
             if(d.Failure!=""||d.Plan!=null)continue;
             if(d.Scan!=null&&d.Scan.IsCompleted){
@@ -487,13 +487,19 @@ sealed partial class Station {
             return false;
         }
         if(Number(status,"errors")!=0){b.Hint=L("Ошибка загрузки. Проверь место на диске","Download error. Check free disk space");return false;}
-        b.Progress=100.0*Math.Min(plan.Bytes,Math.Max(0,total-left))/plan.Bytes;
         b.Hint=ProgressText(b,plan.Bytes,Math.Max(0,plan.Bytes-(total-left)));
         return false;
     }
     internal static string ProgressText(Branch b,long total,long left){
-        long now=Stopwatch.GetTimestamp(),done=Math.Max(0,total-left);
-        if(b.Tick!=0&&now>b.Tick&&done>=b.Last){
+        // A disconnected puller stops reporting partial blocks until Syncthing
+        // rechecks the temporary file. Keep that position for this build only.
+        if(b.ProgressRevision!=Revision(b.Offer)||b.Total!=total)b.ResetProgress();
+        b.Total=total;
+        long now=Stopwatch.GetTimestamp(),done=Math.Max(0,total-Math.Max(0,left));
+        if(done<b.Last){done=b.Last;b.Tick=0;}
+        b.Progress=100d*done/total;
+        left=total-done;
+        if(b.Tick!=0&&now>b.Tick){
             double rate=(done-b.Last)*(double)Stopwatch.Frequency/(now-b.Tick);
             b.Rate=b.Rate==0?rate:rate*.4+b.Rate*.6;
         }else b.Rate=0;

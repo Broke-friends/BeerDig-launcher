@@ -11,7 +11,7 @@ using System.IO.Compression;
 using System.Collections.Generic;
 using System.Xml.Linq;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|cancel|cancel-ui|download|relay|relay-old|github|crowd
+// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|cancel|cancel-ui|download|resume|relay|relay-old|github|crowd
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -42,6 +42,7 @@ class Check {
             else if(mode=="delta"){DeltaUpdate(engine);DeltaRestart(engine);}
             else if(mode=="delta-real")RealUpdate(engine,args[2],args[3]);
             else if(mode=="download")DownloadWindow(engine);
+            else if(mode=="resume")ResumeDownload(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="desk")Desk(engine);
             else if(mode=="progress")Slow(engine);
@@ -267,6 +268,13 @@ class Check {
                     Click(action);
                     Until(()=>player.Download&&player.Received()>before+1048576&&Find("Отменить загрузку")!=null,"part of the build received");
                     guest.Snapshot(action+".png");
+                    Click("Пауза");
+                    Until(()=>player.Master.Paused&&Find("Продолжить")!=null,"paused "+action);
+                    CheckThat(Find("Отменить загрузку")!=null&&File.Exists(player.Master.Mark),"pause keeps cancel and marker");
+                    if(action=="Установить"){
+                        Click("Продолжить");
+                        Until(()=>player.Master.Active&&Find("Пауза")!=null,"resumed from home");
+                    }
                     Click("Отменить загрузку");
                     Until(()=>Find(action)!=null&&!player.Download&&!File.Exists(player.Master.Mark),"cancelled "+action);
                     long stopped=player.Received();
@@ -303,6 +311,80 @@ class Check {
             }
             owner.Remove(owner.Master);
             CheckThat(!owner.Master.Playable&&owner.Master.Cached&&Station.Version(owner.Offer)=="2","owner uninstalled locally without unpublishing");
+        }
+    }
+    static void ResumeDownload(string engine){
+        const int mib=1048576;
+        var sample=new Branch(".","","master"){Offer=new XElement("offer",new XAttribute("revision",1))};
+        Station.ProgressText(sample,100,60);
+        Station.ProgressText(sample,100,100);
+        CheckThat(sample.Progress==40&&sample.Rate==0,"a missing partial-block report does not reset progress");
+        sample.Offer.SetAttributeValue("revision",2);
+        Station.ProgressText(sample,100,95);
+        CheckThat(sample.Progress==5,"a different release starts with its own progress");
+        using(var host=new Station("a",true,engine){Local=true,Port=34581,DeltaMinimum=1,Limit=2400}){
+            byte[] original=new byte[32*mib],extra=new byte[24*mib];
+            new Random(11).NextBytes(original);new Random(12).NextBytes(extra);
+            var target=extra.Concat(original).ToArray();
+            long saved,total;
+            void VerifyTraffic(long received){
+                Console.WriteLine("Saved "+saved+" of "+total+", received after reconnect "+received);
+                CheckThat(received>=0&&received<total-saved+3*mib,"reused partial file, including blocks inside one large file");
+            }
+            using(var player=new Station("b",false,engine){Local=true,Port=34582}){
+                var b=player.Master;
+                Meet(host,player,"Guest");host.Member(player.Id,"Guest",false);
+                Game("src",original);host.Publish("src","1","");host.Start();player.Start();
+                void Until(Func<bool> done,string name)=>WaitFor(()=>{host.Poll();player.Poll();return done();},name,100);
+                Until(()=>player.Offer!=null,"initial offer");
+                player.SetDownload(true);
+                Until(()=>b.Progress>=32&&b.Progress<90,"partial full download");
+                saved=b.Last;total=b.Total;
+                player.SetPaused(b,true);
+                Game("small",new byte[128]);host.Publish("small","test","","parallel");
+                Until(()=>player.Find("parallel")!=null,"second branch available");
+                var other=player.Find("parallel");
+                player.SetDownload(other,true);
+                Until(()=>player.Ready==other,"another branch downloads while master is paused");
+                player.Apply(other);
+                CheckThat(b.Paused&&b.Last==saved&&other.Playable,"other install preserves the pause");
+                player.SetPaused(b,false);
+                Until(()=>b.Last>saved&&b.Progress<95,"resumed full download");
+                saved=b.Last;total=b.Total;
+                host.Stop();
+                WaitFor(()=>{player.Poll();return !player.Linked;},"lost connection");
+                CheckThat(b.Active&&b.Last>=saved&&player.Ready==null,"interruption retains progress");
+                long before=player.Received();
+                host.Port=34583;player.Loopback[host.Id]=host.Port;
+                host.Start();player.NetworkChanged(null,EventArgs.Empty);
+                Until(()=>{if(b.Last<saved)throw new Exception("progress reset");return player.Ready==b;},"automatically resumed on a different endpoint");
+                VerifyTraffic(player.Received()-before);
+                player.Apply();
+                CheckThat(original.SequenceEqual(File.ReadAllBytes(Path.Combine(player.Game,"UnityPlayer.dll"))),"full download verified");
+                Game("src",target);host.Publish("src","2","");
+                Until(()=>b.Delta?.Plan!=null,"delta plan");
+                player.SetDownload(true);
+                Until(()=>b.UsePatch&&b.Progress>=32&&b.Progress<90,"partial delta");
+                player.SetPaused(b,true);saved=b.Last;total=b.Total;
+                CheckThat(b.Paused&&!b.Active&&b.UsePatch&&saved>0,"pause preserves delta");
+                Until(()=>!Row(host,"Guest").Loading,"host sees pause");
+                Thread.Sleep(1000);before=player.Received();Thread.Sleep(1600);
+                CheckThat(player.Received()-before<mib&&player.Poll()!="apply","pause stops actual transfer");
+            }
+            using(var player=new Station("b",false,engine){Local=true,Port=34582}){
+                var b=player.Master;player.Loopback[host.Id]=host.Port;
+                CheckThat(b.Paused&&b.Download&&b.UsePatch&&b.Last==saved,"pause survives restart");
+                player.Start();
+                WaitFor(()=>{host.Poll();player.Poll();return player.Linked;},"reconnected while paused");
+                long before=player.Received();
+                Thread.Sleep(2200);host.Poll();player.Poll();
+                CheckThat(player.Received()-before<mib&&player.Ready==null&&b.Paused,"reconnection respects manual pause");
+                player.SetPaused(b,false);
+                WaitFor(()=>{host.Poll();return player.Poll()=="apply";},"resumed delta",100);
+                VerifyTraffic(player.Received()-before);
+                player.Apply();
+                CheckThat(target.SequenceEqual(File.ReadAllBytes(Path.Combine(player.Game,"UnityPlayer.dll")))&&!File.Exists(b.Mark),"delta verified and marker removed");
+            }
         }
     }
     static void DeltaRestart(string engine){

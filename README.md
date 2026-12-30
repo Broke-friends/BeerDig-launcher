@@ -74,6 +74,8 @@ Files are transferred by Syncthing 2.2.0. It starts once together with the launc
 
 If a player's process disappears without saying goodbye (this happens behind a relay or a VPN), the administrator keeps a dead connection that blocks the new one. On every start the launcher puts a new mark into the device name. When the mark changes, the administrator knows about the restart and drops the old connection at once.
 
+Each branch has its own Pause and Resume controls. Pausing keeps the transfer folder, partial files and the download mode across restarts. On a network change the player reconnects to the administrator and Syncthing checks which blocks are already on disk. Clients retain temporary blocks for up to 30 days.
+
 Branches are stored in `Storage/Branches/<key>`, master is directly in `Storage`. `Transfer` holds the received files and `Game` the installed game. They are hard links to the same data, so only one copy takes up space. Syncthing builds a new branch from matching blocks of the other folders and downloads only the rest.
 
 ## Launcher updates
@@ -112,6 +114,9 @@ The script downloads [Syncthing 2.2.0](https://github.com/syncthing/syncthing/re
 - `terms`: the end of the access, days without a connection, moving to another group and to another computer.
 - `desk`: the whole way of a tester in real windows, from the invitation to the end of the access.
 - `window`: real windows of the administrator and a player, operated through their buttons.
+- `resume` checks block reuse after a network change, simultaneous branches, and a paused update across a restart.
+- `download` checks the pause, resume, cancel and removal buttons in the player window.
+- `delta` checks incremental downloads, restarts and verification of reconstructed builds.
 - `progress`: the percentage the administrator sees inside a large file.
 - `upload`: a publisher's build with a lost connection, damaged and missing files.
 - `update`: updating the launcher, including a changed archive and a foreign address.

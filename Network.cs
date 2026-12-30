@@ -94,7 +94,7 @@ sealed partial class Station {
             Directory.CreateDirectory(Path.Combine(path,".stfolder"));
             list.Add(new Share{Id=id,Label=label,Path=path,Send=send,Rescan=rescan,Delay=delay,Paused=paused||held.Contains(path),Peers=peers});
         }
-        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&(!b.Download||b.UsePatch),Peers.Keys.Where(id=>!Host||Served(id,b)).ToArray());
+        foreach(var b in Branches.Where(IsShared))Add(b.Folder,b.Main?"BigDig":"BigDig "+b.Name,b.Cache,Host,300,2,!Host&&(!b.Active||b.UsePatch),Peers.Keys.Where(id=>!Host||Served(id,b)).ToArray());
         foreach(string peer in Peers.Keys){
             string id=Host?peer:Id;
             Add(BadgeId(id),BadgeId(id),Badge(id),Host,60,1,false,peer);
@@ -127,7 +127,7 @@ sealed partial class Station {
         x.Elements("folder").Remove();
         x.Elements("device").Where(e=>(string)e.Attribute("id")!=Id).Remove();
         // A new name on every start lets the other side notice that this process is new.
-        session="BigDig "+AppVersion+" #"+Guid.NewGuid().ToString("N").Substring(0,8);
+        NewSession();
         x.Element("device").SetAttributeValue("name",Label);
         foreach(string id in Peers.Keys){
             var device=new XElement(def.Element("device"));
@@ -148,6 +148,8 @@ sealed partial class Station {
         opt.SetElementValue("urAccepted","-1");opt.SetElementValue("autoUpgradeIntervalH","0");
         opt.SetElementValue("maxSendKbps",Limit);opt.SetElementValue("limitBandwidthInLan",Local?"true":"false");
         opt.SetElementValue("natEnabled","false");
+        // Keep verified partial files for long pauses as well as network outages.
+        if(!Host)opt.SetElementValue("keepTemporariesH",24*30);
         foreach(string field in new[]{"localAnnounceEnabled","globalAnnounceEnabled","relaysEnabled"})opt.SetElementValue(field,Local?"false":"true");
         opt.Elements("listenAddress").Remove();
         if(RelayOnly){
@@ -225,8 +227,25 @@ sealed partial class Station {
         try{Sync();}finally{held.Remove(small);Sync();}
     }
     void Redial(string peer){
-        Request("system/pause?device="+peer,"");Thread.Sleep(400);
-        Request("system/resume?device="+peer,"");
+        try{Request("system/pause?device="+peer,"");Thread.Sleep(400);}
+        finally{Request("system/resume?device="+peer,"");}
+    }
+    void NewSession(){session="BigDig "+AppVersion+" #"+Guid.NewGuid().ToString("N").Substring(0,8);}
+    // Address change callbacks arrive on a system thread, often several per switch.
+    // Only Poll talks to the engine. A fresh session lets the host retire a stale socket.
+    long addressChanged;
+    internal void NetworkChanged(object sender,EventArgs args){
+        if(Branches.Any(b=>b.Download))Interlocked.Exchange(ref addressChanged,DateTime.UtcNow.Ticks);
+    }
+    bool ReconnectDownload(){
+        long changed=Interlocked.Read(ref addressChanged);
+        if(changed==0||DateTime.UtcNow.Ticks-changed<TimeSpan.TicksPerSecond*2)return false;
+        if(!Branches.Any(b=>b.Active)&&Branches.Any(b=>b.Paused))return false;
+        if(Interlocked.CompareExchange(ref addressChanged,0,changed)!=changed||!Branches.Any(b=>b.Active))return false;
+        foreach(var b in Branches.Where(b=>b.Active)){b.Tick=0;b.Rate=0;}
+        NewSession();Sync();Rediscover();Redial(Publisher);
+        Linked=false;Seek(5);
+        return true;
     }
     DateTime nextSearch=DateTime.MaxValue, lost=DateTime.UtcNow;
     int searchDelay;
@@ -234,7 +253,7 @@ sealed partial class Station {
     public TimeSpan Waiting=>Linked?TimeSpan.Zero:DateTime.UtcNow-lost;
     // Syncthing remembers found addresses for five minutes even when nobody answers there. Ask again.
     void Search(){
-        searchDelay=Math.Min(300,searchDelay*2);nextSearch=DateTime.UtcNow.AddSeconds(searchDelay);
+        searchDelay=Math.Min(Branches.Any(b=>b.Active)?30:300,searchDelay*2);nextSearch=DateTime.UtcNow.AddSeconds(searchDelay);
         if(Local)return;
         Rediscover();
         foreach(string peer in Peers.Keys)Redial(peer);
@@ -250,13 +269,15 @@ sealed partial class Station {
     }
     void Repair(string folder){Request("db/scan?folder="+folder,"",timeout:300000);Request("db/revert?folder="+folder,"");}
     public long Received(){return Convert.ToInt64(Get("system/connections")["total"] is Dictionary<string,object> d?d["inBytesTotal"]:0);}
-    bool Status(Branch b,out string message,out double percent){
+    bool Status(Branch b){
         var stat=Get("db/status?folder="+b.Folder);
         long total=Convert.ToInt64(stat["globalBytes"]),left=Convert.ToInt64(stat["needBytes"]);
         bool ready=(string)stat["state"]=="idle"&&Convert.ToInt64(stat["needTotalItems"])==0&&Convert.ToInt64(stat["errors"])==0&&total>0;
-        percent=total==0||ready?0:100*(1-(double)left/total);
-        message=ready||total==0?L("Получаем список файлов…","Getting the list of files…"):ProgressText(b,total,left);
-        if(Convert.ToInt64(stat["errors"])>0)message=L("Ошибка синхронизации, см. transport.log","Transfer error, see transport.log");
+        // An idle copy of the previous release can appear before the new index.
+        // Do not count it as 100% of the requested build.
+        if(total>0&&left>0)b.Hint=ProgressText(b,total,left);
+        else if(b.Total==0)b.Hint=L("Получаем список файлов…","Getting the list of files…");
+        if(Convert.ToInt64(stat["errors"])>0)b.Hint=L("Ошибка синхронизации, см. transport.log","Transfer error, see transport.log");
         return ready;
     }
     public void Stop(){

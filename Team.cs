@@ -219,7 +219,7 @@ sealed partial class Station {
     // Which builds are installed on this computer. A player's launcher sends it to the owner.
     void Inspect(){
         if(Host)return;
-        XAttribute[] about(Branch b)=>new[]{new XAttribute("version",b.Playable?Version(b.Installed):""),new XAttribute("revision",b.Playable?Revision(b.Installed):0),new XAttribute("loading",b.Download)};
+        XAttribute[] about(Branch b)=>new[]{new XAttribute("version",b.Playable?Version(b.Installed):""),new XAttribute("revision",b.Playable?Revision(b.Installed):0),new XAttribute("loading",b.Active)};
         string path=Path.Combine(PathIn("State"),StateFile);
         string text=new XElement("state",new XAttribute("app",App),stamp==0?null:new[]{new XAttribute("name",wish),new XAttribute("stamp",stamp)},ticket==""?null:new XAttribute("proof",Proof(ticket,Id)),about(Master),new XAttribute("current",Current.Key),Signal(),Requests(),
             Branches.Where(b=>!b.Main&&(b.Playable||b.Download)).Select(b=>new XElement("build",new XAttribute("key",b.Key),about(b)))).ToString();
@@ -491,7 +491,7 @@ sealed partial class Station {
         var connections=(Dictionary<string,object>)Get("system/connections")["connections"];
         bool connected=Peers.Keys.Any(peer=>connections.TryGetValue(peer,out var obj)&&(bool)((Dictionary<string,object>)obj)["connected"]);
         if(connected)Seek(30);
-        else if(Linked)Seek(15);
+        else if(Linked)Seek(Branches.Any(b=>b.Active)?5:15);
         Linked=connected;
         if(Host){
             Survey(connections);Tend();ServeDeltas();
@@ -502,6 +502,7 @@ sealed partial class Station {
             if(ready!=null)return ready;
             if(grants.Count>0&&DateTime.UtcNow>writtenAt.AddSeconds(8)&&teamKey!=TeamKey())WriteProfiles();
         }else{
+            if(Watchdog&&ReconnectDownload())return null;
             if(!connected&&Watchdog&&DateTime.UtcNow>nextSearch)Search();
             string old=Grant,previous=outgoing?.Request;bool changed=LoadBadge();
             if(old!=Grant||changed){Inspect();Sync();}
@@ -512,16 +513,15 @@ sealed partial class Station {
             PlanDeltas();
             if(CanPublish)Send(list,connections);
             Deliveries=list.ToArray();
-            foreach(var b in Branches.Where(b=>b.Download)){
+            foreach(var b in Branches.Where(b=>b.Active)){
                 if(b.UsePatch){
                     if(PatchReady(b)){Ready=b;return "apply";}
                     continue;
                 }
-                if(Status(b,out string message,out double pct)){
+                if(Status(b)){
                     var local=Build(b,b.Cache);
                     if(local!=null&&Revision(local)>=Revision(b.Offer)&&Revision(local)>=Revision(b.Installed)){Ready=b;return "apply";}
                 }
-                b.Progress=pct;b.Hint=message;
             }
         }
         return null;

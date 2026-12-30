@@ -15,9 +15,13 @@ namespace BigDig {
 sealed class Branch {
     public readonly string Key,Name,Home,Cache,Game,Folder;
     public XElement Offer,Installed;
-    public bool Download,Closed,Leaving;
+    public bool Download,Paused,Closed,Leaving;
+    public bool Active=>Download&&!Paused;
     public double Progress,Rate;
-    public long Tick,Last;
+    public long Tick,Last,Total,ProgressRevision;
+    public void ResetProgress(){
+        Tick=Last=Total=0;ProgressRevision=Station.Revision(Offer);Rate=Progress=0;Hint="";
+    }
     public DeltaState Delta;
     public bool UsePatch;
     public string Hint="",Pass="";
@@ -68,7 +72,16 @@ sealed partial class Station {
         Recover(b.Cache);Recover(b.Game);
         try{b.Installed=Build(b,b.Game);}catch(Exception e) when(!b.Main&&(e is IOException||e is XmlException||e is FormatException)){b.Installed=null;}
         b.Download=!Host&&File.Exists(b.Mark);
-        b.UsePatch=b.Download&&File.ReadAllText(b.Mark)=="delta1";
+        if(!b.Download)return;
+        // Older launchers wrote just "1" or "delta1". A pause also saves the last
+        // displayed position. Only the engine decides which blocks are reusable.
+        var fields=File.ReadAllText(b.Mark).Split('|');
+        b.UsePatch=fields[0]=="delta1";
+        b.Paused=fields.Length>1&&fields[1]=="paused";
+        if(b.Paused&&fields.Length==5&&long.TryParse(fields[2],out long rev)&&
+            long.TryParse(fields[3],out long last)&&long.TryParse(fields[4],out long total)&&last>=0&&last<=total&&total>0){
+            b.ProgressRevision=rev;b.Last=last;b.Total=total;b.Progress=100d*last/total;
+        }
     }
     // The owner's list is in the settings. A player finds the branches that were downloaded before on the disk.
     void LoadBranches(IEnumerable<XElement> saved){
@@ -89,7 +102,7 @@ sealed partial class Station {
         string before=Shared();
         var known=Branches.Where(b=>!b.Main).ToDictionary(b=>b.Key);var list=new List<Branch>{Master};
         Master.Offer=profile.Element("offer");Master.Closed=Master.Offer==null&&Master.Installed!=null&&profile.Element("branch")!=null;
-        if(Master.Closed&&Master.Download){Master.Download=Master.UsePatch=false;File.Delete(Master.Mark);}
+        if(Master.Closed&&Master.Download){Master.Download=Master.Paused=Master.UsePatch=false;Master.ResetProgress();File.Delete(Master.Mark);}
         Branching=(string)profile.Attribute("branches")=="1";
         foreach(var e in profile.Elements("branch")){
             string key=(string)e.Attribute("key");
@@ -100,10 +113,12 @@ sealed partial class Station {
         // The administrator closed these branches. A downloaded game stays until the player removes it.
         foreach(var b in known.Values){
             b.Offer=null;b.Closed=true;
-            if(b.Download){b.Download=b.UsePatch=false;File.Delete(b.Mark);}
+            if(b.Download){b.Download=b.Paused=b.UsePatch=false;b.ResetProgress();File.Delete(b.Mark);}
             ForgetPlan(b);
             if(b.Installed!=null)list.Add(b);
         }
+        foreach(var b in list)
+            if(b.Download&&b.Offer!=null&&b.ProgressRevision!=Revision(b.Offer))b.ResetProgress();
         Branches=Sorted(list);
         if(wanted!=null){Current=Branches.FirstOrDefault(b=>b.Key==wanted)??Current;wanted=null;}
         if(!Branches.Contains(Current))Select(Master);
@@ -146,8 +161,25 @@ sealed partial class Station {
             if(b.UsePatch)b.Delta.Reannounce=DateTime.UtcNow.AddSeconds(12);
         }else{File.Delete(b.Mark);b.UsePatch=false;}
         if(Ready==b)Ready=null;
-        b.Download=enable;b.Tick=0;b.Rate=0;b.Progress=0;b.Hint=L("Получаем список файлов…","Getting the list of files…");
+        b.Download=enable;b.Paused=false;b.ResetProgress();b.Hint=L("Получаем список файлов…","Getting the list of files…");
         Inspect();Sync();
+    }
+    // Pause just this folder. Leave the download, partial files and packet request intact.
+    public void SetPaused(Branch b,bool pause){
+        if(Host||!Branches.Contains(b)||!b.Download||b.Paused==pause)return;
+        if(!pause&&Over)throw new IOException(L("Срок доступа закончился","Your access has ended"));
+        string previous=File.ReadAllText(b.Mark),mode=b.UsePatch?"delta1":"1";
+        Write(b.Mark,pause?mode+"|paused|"+b.ProgressRevision+"|"+b.Last+"|"+b.Total:mode);
+        if(Ready==b)Ready=null;
+        b.Paused=pause;b.Tick=0;b.Rate=0;
+        if(!pause){
+            b.Hint=L("Возобновляем загрузку…","Resuming download…");
+            if(b.Delta!=null){b.Delta.Since=DateTime.UtcNow;b.Delta.Reannounce=DateTime.UtcNow.AddSeconds(12);}
+        }
+        try{Sync();Inspect();}
+        catch{
+            b.Paused=!pause;Write(b.Mark,previous);Sync();Inspect();throw;
+        }
     }
     // Unshare only the selected download. On update, keep the paused cache so
     // Syncthing can reuse existing blocks when the player next chooses Update.

@@ -18,7 +18,11 @@ For smaller updates, update the launcher on both the administrator's and the pla
 
 First installs, repairs, older launchers and builds without an index use standard synchronization. Keep enough free space for the download and a complete copy of the new build. The existing game stays in place during reconstruction and verification.
 
-On the Game tab, choose "Cancel download" to stop downloading. Cancelling a first installation removes temporary files. Cancelling an update keeps your installed game and cached files until you choose "Update" again. During file verification, use "Cancel install".
+While downloading, press "Pause" on the Game tab. You can close the launcher and press "Resume" later. The controls in the branch list affect only their own row. Other downloads continue.
+
+After a network switch the launcher automatically reconnects, checks saved blocks and downloads the missing ones. A manual pause stays in effect until you press "Resume".
+
+To cancel, choose "Cancel download". Cancelling a first installation removes temporary files. Cancelling an update keeps your installed game and cached files until you choose "Update" again. During file verification, use "Cancel install".
 
 To free up space, close the game, choose "Remove build" and confirm. Cancel any active download for that branch first. This removes the selected branch's local game files and keeps your profile and other branches. The administrator's published copy stays available to players.
 
