@@ -58,7 +58,7 @@ class Window:Form {
         Shown+=async(o,e)=>{
             Go(Page.Home);
             if(preview)return;
-            if(!s.Host&&!s.Local){
+            if(!s.Local){
                 try{
                     NetworkChange.NetworkAddressChanged+=s.NetworkChanged;
                     Disposed+=(sender,args)=>NetworkChange.NetworkAddressChanged-=s.NetworkChanged;
@@ -270,7 +270,8 @@ class Window:Form {
                 ButtonAt(L("Назад","Back"),492,376,132,47,()=>Navigate(Page.Home));
                 if(Installed&&!Barred&&!s.Download)ButtonAt(L("Восстановить","Repair"),634,376,157,47,()=>Download(true));
                 if(s.Host)ButtonAt(L("Архив игрока","Player archive"),231,433,250,44,Pack);
-                else ButtonAt(L("Ввести ключ","Enter a key"),231,433,250,44,()=>Navigate(Page.Join));
+                if(s.Host&&(s.Vpn!=""||!s.Bypass))ButtonAt(s.Bypass?L("Мимо VPN: да","Past the VPN: on"):L("Мимо VPN: нет","Past the VPN: off"),634,433,157,44,ToggleBypass);
+                if(!s.Host)ButtonAt(L("Ввести ключ","Enter a key"),231,433,250,44,()=>Navigate(Page.Join));
                 if(!s.Host&&!string.IsNullOrWhiteSpace(Station.Notes(s.Offer)))
                     ButtonAt(L("Что нового","What's new"),634,433,157,44,()=>Navigate(Page.News));
                 break;
@@ -506,6 +507,10 @@ class Window:Form {
         string name=inputName.Text;
         if(await Work(()=>s.Rename(name),""))Say(s.Host||!s.NameWaits?L("Имя сохранено","The name is saved"):"");
         if(page==Page.Profile&&s.Host)inputName.Text=UserName;
+    }
+    async void ToggleBypass(){
+        bool enable=!s.Bypass;
+        if(await Work(()=>s.SetBypass(enable),enable?L("Сборки идут через домашнюю сеть, мимо VPN","The builds go through the home network, past the VPN"):L("Сборки идут как весь трафик, через VPN","The builds go through the VPN like everything else"))){string said=notice;Go(Page.Profile);Say(said);}
     }
     string NameHint=>s.NameWaits?(s.Naming?L("Имя сменится, когда администратор будет в сети","The name changes when the administrator is online"):L("У администратора старый лаунчер, имя сменится после его обновления","The administrator has an older launcher, the name changes after its update")):
         s.NameRefused?L("Это имя уже занято или не подходит, выбери другое","This name is taken or not suitable, choose another one"):s.Host?L("Его видят паблишеры","Publishers see it"):L("Его видят администратор и паблишеры. В игре имя берётся из Steam","The administrator and publishers see it. The game takes your name from Steam");
@@ -792,7 +797,7 @@ class Window:Form {
                 TextAt((p.Owner?L("Управляет","Manages"):p.Ended?L("Доступ закрыт","No access"):Station.Role(p.Editor))+(string.IsNullOrEmpty(p.App)?"":L("  ·  лаунчер ","  ·  launcher ")+p.App),114,y+25,250,23,14,false,p.Ended?Art.Red:Station.Older(p.App,s.App)?Art.Amber:Art.Dim);
                 using(var b=new SolidBrush(p.Online?Art.Green:Art.Edge))g.FillEllipse(b,369,y+11,9,9);
                 TextAt(p.Online?L("В сети","Online"):L("Не в сети","Offline"),384,y+3,170,25,15,false,p.Online?Art.Light:Art.Dim);
-                Note(p.Owner&&s.Host?L("этот компьютер","this computer"):p.Online?p.Link:p.Seen.Year>2000?L("видели ","seen ")+p.Seen.ToLocalTime().ToString("dd.MM HH:mm"):L("подключений не было","never connected"),384,y+25,176);
+                Note(p.Owner&&s.Host?s.Vpn==""?L("этот компьютер","this computer"):L("раздача мимо VPN","sharing past the VPN"):p.Online?p.Link:p.Seen.Year>2000?L("видели ","seen ")+p.Seen.ToLocalTime().ToString("dd.MM HH:mm"):L("подключений не было","never connected"),384,y+25,176);
                 string build,state;Color mark=Art.Dim;var own=branches.FirstOrDefault(b=>b.Key==p.Key);
                 if(!p.Known){build=L("Нет данных","No data");state=p.Online?L("старая версия лаунчера","old launcher"):"";}
                 else if(p.Loading){build=p.Percent>=0&&p.Online?L("Скачивает  ","Downloading  ")+p.Percent.ToString("0")+"%":L("Скачивает","Downloading");state=p.Revision>0?L("сейчас ","now ")+p.Version:L("первая установка","first install");mark=Art.Amber;}
@@ -1020,7 +1025,11 @@ class Window:Form {
         int edits=Controls.OfType<ActionKey>().Count(b=>b.Text==L("Изменить","Edit"));
         if(edits!=(role=="owner"?Rows-1:0))throw new Exception("Edit buttons of "+role+": "+edits);
         if(role=="owner"){Controls.OfType<ActionKey>().First(b=>b.Text==L("Изменить","Edit")).PerformClick();if(page!=Page.Member)throw new Exception("Member page");shot("member");}
-        s.Deliveries=new Delivery[0];Go(Page.Team);shot("list");
+        if(role=="owner"){
+            s.Vpn="VPN";Go(Page.Profile);shot("vpn");
+            if(!Controls.OfType<ActionKey>().Any(b=>b.Text==L("Мимо VPN: да","Past the VPN: on")))throw new Exception("VPN button");
+        }
+        s.Deliveries=new Delivery[0];Go(Page.Team);shot("list");s.Vpn="";
         place=s.Roster.Last().Place;Go(Page.Team);shot("testers");
         if(People.Length!=2)throw new Exception("People in a group: "+People.Length);
         if(role=="owner"){

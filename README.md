@@ -74,6 +74,10 @@ Files are transferred by Syncthing 2.2.0. It starts once together with the launc
 
 If a player's process disappears without saying goodbye (this happens behind a relay or a VPN), the administrator keeps a dead connection that blocks the new one. On every start the launcher puts a new mark into the device name. When the mark changes, the administrator knows about the restart and drops the old connection at once.
 
+Two computers behind home routers connect directly over QUIC: each engine asks a STUN server for its outside address, announces it, and both sides dial at the same time. A relay is only the fallback. In Syncthing the STUN client is switched on together with the router mapping (`natEnabled`), so the launcher enables both and stops the search for UPnP and NAT-PMP with a negative timeout. The settings of a router are never changed.
+
+A VPN on the administrator's computer takes the default route and hides the computer behind its own servers, so direct connections fail. When the default route belongs to a virtual adapter and a real network card has a gateway, the launcher binds the engine to the address of that card (`Route.cs`). QUIC listens on this address. Syncthing cannot choose an adapter for relays, discovery and outgoing TCP, so they go through a small SOCKS5 proxy inside the launcher, which opens its connections from the same address. It listens on 127.0.0.1 only and asks for a random password. If the proxy cannot connect, Syncthing connects in the usual way. Nothing is changed in Windows or in the VPN, and the players are not affected.
+
 Each branch has its own Pause and Resume controls. Pausing keeps the transfer folder, partial files and the download mode across restarts. On a network change the player reconnects to the administrator and Syncthing checks which blocks are already on disk. Clients retain temporary blocks for up to 30 days.
 
 Branches are stored in `Storage/Branches/<key>`, master is directly in `Storage`. `Transfer` holds the received files and `Game` the installed game. They are hard links to the same data, so only one copy takes up space. Syncthing builds a new branch from matching blocks of the other folders and downloads only the rest.
@@ -117,6 +121,7 @@ The script downloads [Syncthing 2.2.0](https://github.com/syncthing/syncthing/re
 - `resume` checks block reuse after a network change, simultaneous branches, and a paused update across a restart.
 - `download` checks the pause, resume, cancel and removal buttons in the player window.
 - `delta` checks incremental downloads, restarts and verification of reconstructed builds.
+- `detour` checks that the administrator's traffic leaves from the chosen address, and switching this off.
 - `progress`: the percentage the administrator sees inside a large file.
 - `upload`: a publisher's build with a lost connection, damaged and missing files.
 - `update`: updating the launcher, including a changed archive and a foreign address.

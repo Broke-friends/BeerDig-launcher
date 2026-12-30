@@ -11,7 +11,7 @@ using System.IO.Compression;
 using System.Collections.Generic;
 using System.Xml.Linq;
 namespace BigDig {
-// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|cancel|cancel-ui|download|resume|relay|relay-old|github|crowd
+// Test.exe <syncthing.exe> live|branches|window|desk|progress|upload|access|terms|update|ghost|ghost-old|cancel|cancel-ui|download|resume|detour|relay|relay-old|github|crowd
 // Test.exe <syncthing.exe> full <folder with a real build>
 class Check {
     static void CheckThat(bool b,string text){if(!b)throw new Exception(text);Console.WriteLine("OK "+text);}
@@ -43,6 +43,7 @@ class Check {
             else if(mode=="delta-real")RealUpdate(engine,args[2],args[3]);
             else if(mode=="download")DownloadWindow(engine);
             else if(mode=="resume")ResumeDownload(engine);
+            else if(mode=="detour")Around(engine);
             else if(mode=="window")Windows(engine);
             else if(mode=="desk")Desk(engine);
             else if(mode=="progress")Slow(engine);
@@ -387,6 +388,68 @@ class Check {
             }
         }
     }
+    // The administrator's traffic leaves from the chosen address. 127.0.0.2 plays the home adapter here.
+    static void Around(string engine){
+        Console.WriteLine(Route.Home(out _)==null?"No VPN now":"A VPN now, the builds would go around it");
+        var from=IPAddress.Parse("127.0.0.2");
+        using(var detour=new Detour(from)){
+            var target=new TcpListener(IPAddress.Loopback,0);target.Start();
+            var uri=new Uri(detour.Address);string pass=uri.UserInfo.Split(':')[1];
+            byte[] ask(Stream s,int count,params byte[] data){
+                s.Write(data,0,data.Length);var answer=new byte[count];
+                for(int at=0,n;at<count;at+=n)if((n=s.Read(answer,at,count-at))==0)throw new EndOfStreamException();
+                return answer;
+            }
+            byte[] text(string value)=>new[]{(byte)value.Length}.Concat(System.Text.Encoding.ASCII.GetBytes(value)).ToArray();
+            TcpClient enter(string word,byte expected){
+                var c=new TcpClient("127.0.0.1",uri.Port){ReceiveTimeout=30000};var s=c.GetStream();
+                CheckThat(ask(s,2,5,1,2)[1]==2&&ask(s,2,new byte[]{1}.Concat(text("bigdig")).Concat(text(word)).ToArray())[1]==expected,expected==0?"the engine is let in":"a foreign program is refused");
+                return c;
+            }
+            byte[] port(int number)=>new[]{(byte)(number>>8),(byte)number};
+            int open=((IPEndPoint)target.LocalEndpoint).Port;
+            using(var c=enter("wrong",1)){}
+            using(var c=new TcpClient("127.0.0.1",uri.Port))CheckThat(ask(c.GetStream(),2,5,1,0)[1]==255,"no entrance without a password");
+            using(var c=enter(pass,0))CheckThat(ask(c.GetStream(),10,new byte[]{5,1,0,1,127,0,0,1}.Concat(port(FreePort())).ToArray())[1]!=0,"a closed port is reported");
+            foreach(bool byName in new[]{false,true})
+                using(var c=enter(pass,0)){
+                    var s=c.GetStream();
+                    CheckThat(ask(s,10,new byte[]{5,1,0}.Concat(byName?new byte[]{3}.Concat(text("localhost")):new byte[]{1,127,0,0,1}).Concat(port(open)).ToArray())[1]==0,"connected "+(byName?"by name":"by address"));
+                    using(var far=target.AcceptTcpClient()){
+                        CheckThat(((IPEndPoint)far.Client.RemoteEndPoint).Address.Equals(from),"the connection comes from the chosen address");
+                        var data=new byte[48*1048576];new Random(5).NextBytes(data);var watch=Stopwatch.StartNew();
+                        foreach(var pair in new[]{new Stream[]{s,far.GetStream()},new Stream[]{far.GetStream(),s}}){
+                            var got=new byte[data.Length];var send=System.Threading.Tasks.Task.Run(()=>pair[0].Write(data,0,data.Length));
+                            for(int at=0,n;at<got.Length;at+=n)if((n=pair[1].Read(got,at,got.Length-at))==0)throw new EndOfStreamException();
+                            send.Wait();CheckThat(data.SequenceEqual(got),"48 MiB arrived unchanged");
+                        }
+                        Console.WriteLine("Speed "+(96/watch.Elapsed.TotalSeconds).ToString("0")+" MiB/s");
+                        far.Close();
+                        CheckThat(s.ReadByte()==-1,"the end of the connection is passed on");
+                    }
+                }
+            target.Stop();
+        }
+        using(var owner=new Station("a",true,engine){Local=true,Port=34601,Forced=from})
+        using(var tester=new Station("b",false,engine){Local=true,Port=34602}){
+            var bytes=new byte[8*1048576];new Random(8).NextBytes(bytes);Game("src",bytes);
+            Meet(owner,tester,"Guest");owner.Member(tester.Id,"Guest",false);owner.Publish("src","1","notes");
+            tester.Loopback[owner.Id]=FreePort(); // only the administrator can connect
+            var together=Together(owner,tester);
+            tester.Start();owner.Start();
+            together(()=>Station.Version(tester.Offer)=="1","the engine uses the detour");
+            CheckThat(owner.Detoured>0,"connections through the detour: "+owner.Detoured);
+            tester.SetDownload(true);WaitFor(()=>{owner.Poll();return tester.Poll()=="apply";},"downloaded through the detour",60);tester.Apply();
+            CheckThat(bytes.SequenceEqual(File.ReadAllBytes(@"b\Game\UnityPlayer.dll")),"installed bytes");
+            int before=owner.EngineId;
+            owner.NetworkChanged(null,EventArgs.Empty);Thread.Sleep(4300);owner.Poll();
+            CheckThat(owner.EngineId==before,"the same way out does not restart the engine");
+            owner.SetBypass(false);
+            CheckThat(owner.EngineId!=before&&owner.Detoured==0&&(string)XElement.Load(@"a\settings.xml").Attribute("bypass")=="false","switched off and saved");
+            together(()=>owner.Linked&&tester.Linked,"connected without the detour");
+        }
+    }
+    static int FreePort(){var l=new TcpListener(IPAddress.Loopback,0);l.Start();int port=((IPEndPoint)l.LocalEndpoint).Port;l.Stop();return port;}
     static void DeltaRestart(string engine){
         using(var host=new Station("restart-owner",true,engine){Local=true,Port=34481,DeltaMinimum=1,Limit=3600}){
             byte[] original=new byte[16*1048576],extra=new byte[14*1048576];

@@ -120,7 +120,7 @@ Give the publisher role only to people you trust: their builds go to the whole t
 
 Make a backup of Storage/private.xml, Storage/settings.xml and the Storage/Transport folder. Without them you would have to build the team again. Never send the Storage folder to anybody.
 
-A VPN on the administrator's computer often gets in the way: it may block the home network or send the traffic a longer, slower way. It is better to turn it off while a build is being shared.
+A VPN on the administrator's computer prevents direct connections, and the builds reach the players slowly, through a relay. The launcher notices the VPN and shares the builds through the home network, past it. All other programs keep using the VPN. Your row on the Team tab then says "sharing past the VPN", and the "Past the VPN" button in the profile switches this off. If the VPN forbids such connections, the builds go through it, more slowly. If it is a work VPN, first find out whether going around it is allowed.
 
 ## Launcher updates
 

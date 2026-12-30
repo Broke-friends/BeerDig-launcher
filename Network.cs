@@ -51,6 +51,7 @@ sealed partial class Station {
         var info=new ProcessStartInfo(Engine,verb+" --home=\""+home+"\""){
             WorkingDirectory=Root,UseShellExecute=false,CreateNoWindow=true};
         info.EnvironmentVariables["STNOUPGRADE"]="1";
+        if(detour!=null)info.EnvironmentVariables["ALL_PROXY"]=detour.Address;
         return Process.Start(info);
     }
     const string EngineHash="E844A794EB7698DD2B9E315117CB3BDF90F79BDD8126BADB77D6DD0E1A047CE8";
@@ -73,7 +74,7 @@ sealed partial class Station {
             var x=XElement.Load(PathIn("settings.xml"));saved=x.Elements("branch").ToArray();
             if(!Host){Pin=(string)x.Attribute("pin");Publisher=(string)x.Attribute("host");}
             LoadAccess(x);
-            Limit=(int)x.Attribute("limit");listen=(int?)x.Attribute("port")??0;
+            Limit=(int)x.Attribute("limit");listen=(int?)x.Attribute("port")??0;Bypass=(bool?)x.Attribute("bypass")??true;
             foreach(var p in x.Elements("peer")){
                 string id=(string)p.Attribute("id");
                 if(!Host&&id!=Publisher)continue;
@@ -120,6 +121,7 @@ sealed partial class Station {
         if(Host){WriteProfiles();rules=Rules();}
         Inspect();
         if(!Needed)return;
+        ChooseWay();OpenDetour();
         XElement x=XElement.Load(config),def=x.Element("defaults"),opt=x.Element("options"),gui=x.Element("gui");
         string addr="127.0.0.1:"+AvailablePort();
         api="http://"+addr+"/rest/";token=(string)gui.Element("apikey");
@@ -147,7 +149,9 @@ sealed partial class Station {
         }
         opt.SetElementValue("urAccepted","-1");opt.SetElementValue("autoUpgradeIntervalH","0");
         opt.SetElementValue("maxSendKbps",Limit);opt.SetElementValue("limitBandwidthInLan",Local?"true":"false");
-        opt.SetElementValue("natEnabled","false");
+        // This also lets the engine ask STUN servers for its outside address. Without that two home routers never
+        // connect directly. The negative timeout ends the search for UPnP and NAT-PMP at once: no router is changed.
+        opt.SetElementValue("natEnabled",Local?"false":"true");opt.SetElementValue("natTimeoutSeconds","-1");
         // Keep verified partial files for long pauses as well as network outages.
         if(!Host)opt.SetElementValue("keepTemporariesH",24*30);
         foreach(string field in new[]{"localAnnounceEnabled","globalAnnounceEnabled","relaysEnabled"})opt.SetElementValue(field,Local?"false":"true");
@@ -155,6 +159,11 @@ sealed partial class Station {
         if(RelayOnly){
             opt.SetElementValue("localAnnounceEnabled","false");opt.SetElementValue("announceLANAddresses","false");
             opt.Add(new XElement("listenAddress","dynamic+https://relays.syncthing.net/endpoint"));
+        }else if(Host&&!Local&&way!=null){
+            // Fast direct connections go from one UDP port, so it belongs to the home adapter. Everything else uses the detour.
+            int port=Port==0?22000:Port;
+            opt.Add(new XElement("listenAddress","tcp://0.0.0.0:"+port),new XElement("listenAddress","quic://"+way+":"+port),
+                new XElement("listenAddress","dynamic+https://relays.syncthing.net/endpoint"));
         }else if(Local||Host)opt.Add(new XElement("listenAddress",Local?"tcp://127.0.0.1:"+Port:"default"));
         else{
             // A constant port keeps the addresses known to the administrator valid after a restart.
@@ -235,7 +244,7 @@ sealed partial class Station {
     // Only Poll talks to the engine. A fresh session lets the host retire a stale socket.
     long addressChanged;
     internal void NetworkChanged(object sender,EventArgs args){
-        if(Branches.Any(b=>b.Download))Interlocked.Exchange(ref addressChanged,DateTime.UtcNow.Ticks);
+        if(Host||Branches.Any(b=>b.Download))Interlocked.Exchange(ref addressChanged,DateTime.UtcNow.Ticks);
     }
     bool ReconnectDownload(){
         long changed=Interlocked.Read(ref addressChanged);
@@ -287,11 +296,12 @@ sealed partial class Station {
             if(!proc.WaitForExit(12000))throw new IOException(L("Сеть ещё завершает запись. Повтори через несколько секунд.","The network is still writing files. Try again in a few seconds."));
         }
         proc.Dispose();proc=null;Linked=false;
+        detour?.Dispose();detour=null;
     }
     internal int EngineId=>proc.Id; // for the network test
     // For the network test: the process disappears without a goodbye.
     internal void Crash(){leash.Dispose();leash=null;proc.WaitForExit(5000);proc.Dispose();proc=null;}
-    public void Dispose(){StopWorkers();Stop();if(leash!=null){leash.Dispose();leash=null;}}
+    public void Dispose(){StopWorkers();Stop();detour?.Dispose();if(leash!=null){leash.Dispose();leash=null;}}
 }
 // The engine must not outlive a launcher that was closed through the Task Manager. An orphan keeps the
 // profile locked, and the next start would fail.

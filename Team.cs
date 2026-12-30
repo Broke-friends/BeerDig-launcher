@@ -99,7 +99,7 @@ sealed partial class Station {
         Publisher=id;Pin=parts[1];Peers=new Dictionary<string,string>{{id,"BigDig"}};Save();LoadBadge();
     }
     public void Save(){
-        var x=new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),new XAttribute("port",listen),
+        var x=new XElement("settings",new XAttribute("pin",Pin??""),new XAttribute("host",Publisher??""),new XAttribute("limit",Limit),new XAttribute("port",listen),new XAttribute("bypass",Bypass),
             Peers.Select(p=>new XElement("peer",new XAttribute("id",p.Key),
                 new XAttribute("grant",grants.TryGetValue(p.Key,out var g)?g:""),
                 new XAttribute("receipt",Value(receipts,p.Key)),new XAttribute("cancelled",Value(cancelled,p.Key)),SeatData(p.Key),p.Value)),
@@ -494,6 +494,7 @@ sealed partial class Station {
         else if(Linked)Seek(Branches.Any(b=>b.Active)?5:15);
         Linked=connected;
         if(Host){
+            if(Watchdog&&Reroute())return null;
             Survey(connections);Tend();ServeDeltas();
             var list=new List<Delivery>();string ready=null;
             foreach(string id in grants.Keys.ToArray())
